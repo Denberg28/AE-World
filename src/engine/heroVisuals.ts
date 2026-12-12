@@ -11,19 +11,42 @@ export interface DrawHeroOptions {
   y: number;
   scale?: number;
   facing?: 1 | -1;
+  /** Continuous smoothed facing in [-1, 1] so eyes/visor/relic glide smoothly when turning. */
+  facingBlend?: number;
   isMoving?: boolean;
+  /** Continuous smoothed movement intensity in [0, 1] to avoid idle<->run phase pops. */
+  moveBlend?: number;
+  /** Monotonically advancing walk phase (rad) for continuous stride and bobbing. */
+  walkPhase?: number;
+  /** Horizontal cloth drag offset (px) opposite screen-space travel velocity. */
+  capeLagX?: number;
   animTime: number;
   archetypeId?: HeroArchetypeId;
   equippedGear?: EquippedGear;
   hasScoutUav?: boolean;
 }
 
+/* Characters — Continuous Hero Bob Calculation
+   Shared between drawAeroHero and isoRenderer badge overlay so nameplates never desync from head height. */
+export function computeHeroBob(animTime: number, moveBlend: number, walkPhase?: number): number {
+  const m = Math.min(1, Math.max(0, moveBlend));
+  const idleBob = Math.sin(animTime * 2.4) * 1.35;
+  const phase = walkPhase ?? animTime * 9.5;
+  // Smooth raised-cosine double-step stride bounce (C1 continuous, no sharp V-notch at 0)
+  const strideBob = (0.5 - 0.5 * Math.cos(phase * 2)) * 3.4;
+  return idleBob * (1 - m) + strideBob * m;
+}
+
 /* Characters — Live Aero-Traveler Renderer (Ragtag Beginner -> Imperial Sky Sovereign)
-   Shared between the 2.5D isometric overworld (scale=1) and Character Creation / Gear Forge showcase (scale=2.5). */
+   Shared between the 2.5D isometric overworld (scale=1) and Character Creation / Gear Forge showcase (scale=2.35). */
 export function drawAeroHero(ctx: CanvasRenderingContext2D, opts: DrawHeroOptions): void {
   const scale = opts.scale ?? 1;
-  const facing = opts.facing ?? 1;
+  const facing = opts.facingBlend ?? opts.facing ?? 1;
+  const moveBlend = opts.moveBlend ?? (opts.isMoving ? 1 : 0);
   const t = opts.animTime;
+  const walkPhase = opts.walkPhase ?? t * 9.5;
+  const capeLagX = opts.capeLagX ?? 0;
+
   const archetype = getArchetypeById(opts.archetypeId);
   const gear = opts.equippedGear ?? DEFAULT_EQUIPPED_GEAR;
   const build = computeBuildTier(gear);
@@ -33,83 +56,107 @@ export function drawAeroHero(ctx: CanvasRenderingContext2D, opts: DrawHeroOption
   const attireTier = getGearById(gear.attire)?.tier ?? 1;
   const relicTier = getGearById(gear.relic)?.tier ?? 1;
 
-  const bob = opts.isMoving ? Math.abs(Math.sin(t * 11)) * 3.8 : Math.sin(t * 2.6) * 1.4;
-  const capeSway = Math.sin(t * (opts.isMoving ? 9 : 3.2)) * (opts.isMoving ? 4.5 : 2.2);
+  const bob = computeHeroBob(t, moveBlend, walkPhase);
+  const breath = Math.sin(t * 2.4) * 0.45 * (1 - moveBlend * 0.5);
+  const strideSin = Math.sin(walkPhase) * moveBlend;
+  const capeWave =
+    Math.sin(t * 2.8) * (1.8 + moveBlend * 1.4) +
+    Math.sin(walkPhase) * moveBlend * 1.8 +
+    capeLagX;
 
   ctx.save();
   ctx.translate(opts.x, opts.y);
   ctx.scale(scale, scale);
 
-  // 1. Ground resonance ring & shadow (intensifies from subtle shadow to radiant Imperial sigil)
+  // 1. Ground resonance ring & dynamic shadow (shrinks gently as hero lifts on stride)
+  const shadowScale = 1 - Math.max(0, bob) * 0.03;
   if (build.buildStars >= 4) {
-    const pulse = 1 + Math.sin(t * 3) * 0.08;
+    const pulse = 1 + Math.sin(t * 2.6) * 0.06;
     ctx.strokeStyle =
-      build.buildStars >= 5 ? 'rgba(245, 158, 11, 0.55)' : 'rgba(56, 189, 248, 0.45)';
-    ctx.lineWidth = 1.4;
+      build.buildStars >= 5 ? 'rgba(245, 158, 11, 0.52)' : 'rgba(56, 189, 248, 0.44)';
+    ctx.lineWidth = 1.35;
     ctx.beginPath();
     ctx.ellipse(0, 2, 16 * pulse, 7.5 * pulse, 0, 0, Math.PI * 2);
     ctx.stroke();
   }
-  ctx.fillStyle = 'rgba(11, 31, 58, 0.28)';
+  ctx.fillStyle = 'rgba(11, 31, 58, 0.26)';
   ctx.beginPath();
-  ctx.ellipse(0, 2, 11, 5.2, 0, 0, Math.PI * 2);
+  ctx.ellipse(0, 2, 11 * shadowScale, 5.2 * shadowScale, 0, 0, Math.PI * 2);
   ctx.fill();
 
-  // 2. Back Slot: Flight Rig / Wings (behind body)
-  drawWingsLayer(ctx, wingsTier, t, bob, archetype.accentColor);
+  // Subtle velocity lean when moving
+  const leanRad = Math.max(-0.075, Math.min(0.075, -capeLagX * 0.012));
+  ctx.save();
+  ctx.rotate(leanRad);
 
-  // 3. Flowing Cape / Mantle for Vanguard & Imperial attire
+  // 2. Back Slot: Flight Rig / Wings (behind body)
+  drawWingsLayer(ctx, wingsTier, t, bob + breath, moveBlend, archetype.accentColor);
+
+  // 3. Smooth Quadratic-Curved Flowing Cape / Mantle for Vanguard & Imperial attire
   if (attireTier >= 3) {
     const capeLen = attireTier === 4 ? 22 : 16;
+    const topY = -23 - bob;
+    const hemY = topY + capeLen;
+    const ctrlX = capeWave * 0.55;
+    const ctrlY = topY + capeLen * 0.55;
+
     ctx.fillStyle = attireTier === 4 ? '#0B1F3A' : archetype.cloakColor;
     ctx.beginPath();
-    ctx.moveTo(-7, -23 - bob);
-    ctx.lineTo(7, -23 - bob);
-    ctx.lineTo(10 + capeSway * 0.6, -23 + capeLen - bob * 0.4);
-    ctx.lineTo(-11 + capeSway, -23 + capeLen + 2 - bob * 0.4);
+    ctx.moveTo(-7, topY);
+    ctx.lineTo(7, topY);
+    ctx.quadraticCurveTo(8.5 + ctrlX * 0.7, ctrlY, 9.5 + capeWave * 0.75, hemY);
+    ctx.quadraticCurveTo(capeWave * 0.9, hemY + 2.5, -10.5 + capeWave, hemY + 1.5);
+    ctx.quadraticCurveTo(-9 + ctrlX * 0.85, ctrlY, -7, topY);
     ctx.closePath();
     ctx.fill();
 
-    // Luminous inner cape hem
+    // Luminous curved cape hem
     ctx.strokeStyle = attireTier === 4 ? '#F59E0B' : '#38BDF8';
-    ctx.lineWidth = attireTier === 4 ? 1.6 : 1.1;
+    ctx.lineWidth = attireTier === 4 ? 1.55 : 1.1;
     ctx.beginPath();
-    ctx.moveTo(-10 + capeSway, -23 + capeLen + 1 - bob * 0.4);
-    ctx.lineTo(9 + capeSway * 0.6, -23 + capeLen - bob * 0.4);
+    ctx.moveTo(-10 + capeWave, hemY + 1);
+    ctx.quadraticCurveTo(capeWave * 0.85, hemY + 2.4, 9 + capeWave * 0.75, hemY);
     ctx.stroke();
   }
 
   // 4. Imperial Astrolabe Halo (behind head)
   if (headTier === 4) {
-    drawImperialHalo(ctx, 0, -34 - bob, t);
+    drawImperialHalo(ctx, 0, -34 - bob - breath, t);
   }
 
-  // 5. Boots & Legs
+  // 5. Animated Alternating Boots & Legs
+  const leftLift = Math.max(0, strideSin) * 3.2;
+  const rightLift = Math.max(0, -strideSin) * 3.2;
+  const leftOffset = strideSin * 1.4;
+  const rightOffset = -strideSin * 1.4;
+
   ctx.fillStyle = attireTier === 1 ? '#475569' : '#0B1F3A';
-  ctx.fillRect(-5, -9 - bob * 0.3, 4, 9);
-  ctx.fillRect(1, -9 - bob * 0.3, 4, 9);
+  ctx.fillRect(-5 + leftOffset, -9 - leftLift, 4, 9 - leftLift * 0.2);
+  ctx.fillRect(1 + rightOffset, -9 - rightLift, 4, 9 - rightLift * 0.2);
   if (attireTier === 4) {
     ctx.fillStyle = '#F59E0B';
-    ctx.fillRect(-5, -4 - bob * 0.3, 4, 1.5);
-    ctx.fillRect(1, -4 - bob * 0.3, 4, 1.5);
+    ctx.fillRect(-5 + leftOffset, -4 - leftLift, 4, 1.5);
+    ctx.fillRect(1 + rightOffset, -4 - rightLift, 4, 1.5);
   }
 
   // 6. Body Slot: Flight Attire (Ragtag -> Academy -> Vanguard -> Imperial)
-  drawAttireLayer(ctx, attireTier, bob, archetype.accentColor);
+  drawAttireLayer(ctx, attireTier, bob + breath, archetype.accentColor);
 
   // 7. Head, Stylized Anime Hair & Headgear / Visor
-  drawHeadLayer(ctx, headTier, bob, facing, archetype.hairColor, archetype.accentColor);
+  drawHeadLayer(ctx, headTier, bob + breath, facing, archetype.hairColor, archetype.accentColor);
 
   // 8. Accessory Slot: Engineering Relic / Floating Scepter
   drawRelicLayer(ctx, relicTier, t, bob, facing);
 
-  // 9. Optional Autonomous Scout UAV Companion Perk
-  if (opts.hasScoutUav) {
-    const orbitAngle = t * 2.1;
-    const ux = Math.cos(orbitAngle) * 30;
-    const uy = -34 + Math.sin(orbitAngle) * 11;
+  ctx.restore();
 
-    ctx.strokeStyle = 'rgba(56, 189, 248, 0.45)';
+  // 9. Optional Autonomous Scout UAV Companion Perk (smooth elliptical orbit)
+  if (opts.hasScoutUav) {
+    const orbitAngle = t * 1.85;
+    const ux = Math.cos(orbitAngle) * 30;
+    const uy = -34 + Math.sin(orbitAngle) * 11 + Math.sin(t * 3.7) * 1.5;
+
+    ctx.strokeStyle = 'rgba(56, 189, 248, 0.42)';
     ctx.lineWidth = 1;
     ctx.setLineDash([3, 3]);
     ctx.beginPath();
@@ -120,20 +167,22 @@ export function drawAeroHero(ctx: CanvasRenderingContext2D, opts: DrawHeroOption
 
     ctx.fillStyle = '#0B1F3A';
     fillRoundedRect(ctx, ux - 7, uy - 2.5, 14, 5, 2.5);
+    const rotorPulse = 2.8 + Math.sin(t * 24) * 0.5;
     ctx.fillStyle = '#38BDF8';
     ctx.beginPath();
-    ctx.arc(ux - 8, uy - 3, 3.2, 0, Math.PI * 2);
-    ctx.arc(ux + 8, uy - 3, 3.2, 0, Math.PI * 2);
+    ctx.ellipse(ux - 8, uy - 3, rotorPulse, 1.4, 0, 0, Math.PI * 2);
+    ctx.ellipse(ux + 8, uy - 3, rotorPulse, 1.4, 0, 0, Math.PI * 2);
     ctx.fill();
   }
 
-  // 10. Imperial Starlight Motes floating around Tier IV builds
+  // 10. Imperial Starlight Motes floating smoothly around Tier IV builds
   if (build.buildStars >= 5) {
     for (let i = 0; i < 4; i += 1) {
-      const a = t * 1.4 + i * (Math.PI * 0.5);
+      const a = t * 1.25 + i * (Math.PI * 0.5);
       const sx = Math.cos(a) * 20;
-      const sy = -22 + Math.sin(a * 1.3) * 13;
-      drawStarSparkle(ctx, sx, sy, 3.2, i % 2 === 0 ? '#FBBF24' : '#38BDF8');
+      const sy = -22 + Math.sin(a * 1.3) * 12;
+      const sparkleScale = 2.4 + Math.sin(t * 3.5 + i * 1.7) * 0.9;
+      drawStarSparkle(ctx, sx, sy, sparkleScale, i % 2 === 0 ? '#FBBF24' : '#38BDF8');
     }
   }
 
@@ -162,6 +211,17 @@ export function drawHeroShowcaseStage(
   ctx.fillStyle = bg;
   ctx.fillRect(0, 0, w, h);
 
+  // Soft rising ambient showcase motes
+  for (let i = 0; i < 8; i += 1) {
+    const mx = ((i * 39 + Math.sin(animTime * 0.9 + i) * 14) % (w - 24)) + 12;
+    const my = h - ((animTime * (14 + (i % 3) * 5) + i * 29) % (h - 20)) - 10;
+    ctx.fillStyle =
+      build.buildStars >= 4 ? 'rgba(251, 191, 36, 0.34)' : 'rgba(147, 197, 253, 0.35)';
+    ctx.beginPath();
+    ctx.arc(mx, my, 1.5 + (i % 2), 0, Math.PI * 2);
+    ctx.fill();
+  }
+
   // Blueprint starlight astrolabe ring behind hero
   ctx.save();
   ctx.translate(w * 0.5, h * 0.5);
@@ -171,10 +231,10 @@ export function drawHeroShowcaseStage(
   ctx.arc(0, -6, 62, 0, Math.PI * 2);
   ctx.stroke();
 
-  ctx.strokeStyle = build.buildStars >= 4 ? 'rgba(251, 191, 36, 0.35)' : 'rgba(56, 189, 248, 0.3)';
+  ctx.strokeStyle = build.buildStars >= 4 ? 'rgba(251, 191, 36, 0.38)' : 'rgba(56, 189, 248, 0.32)';
   ctx.setLineDash([6, 6]);
   ctx.beginPath();
-  ctx.arc(0, -6, 48, animTime * 0.4, animTime * 0.4 + Math.PI * 1.65);
+  ctx.arc(0, -6, 48, animTime * 0.35, animTime * 0.35 + Math.PI * 1.65);
   ctx.stroke();
   ctx.setLineDash([]);
   ctx.restore();
@@ -196,8 +256,8 @@ export function drawHeroShowcaseStage(
     x: w * 0.5,
     y: h * 0.79,
     scale: 2.35,
-    facing: 1,
-    isMoving: false,
+    facingBlend: Math.sin(animTime * 0.65) * 0.35 + 0.55,
+    moveBlend: 0,
     animTime,
     archetypeId,
     equippedGear,
@@ -230,9 +290,10 @@ function drawWingsLayer(
   tier: number,
   t: number,
   bob: number,
+  moveBlend: number,
   accent: string
 ): void {
-  const flap = Math.sin(t * 3.6) * (tier === 4 ? 3.5 : 1.5);
+  const flap = Math.sin(t * 2.8) * ((tier === 4 ? 3.2 : 1.5) + moveBlend * 1.4);
 
   if (tier === 1) {
     // Ragtag patched canvas glider pack
@@ -256,7 +317,6 @@ function drawWingsLayer(
     ctx.closePath();
     ctx.fill();
     ctx.stroke();
-    // Duct tape patch stripe
     ctx.fillStyle = '#CBD5E1';
     ctx.fillRect(-14, -22 - bob, 5, 2.5);
     return;
@@ -270,7 +330,7 @@ function drawWingsLayer(
     for (const dir of [-1, 1]) {
       ctx.beginPath();
       ctx.moveTo(dir * 6, -22 - bob);
-      ctx.lineTo(dir * 18, -30 - bob + flap * 0.4);
+      ctx.lineTo(dir * 18, -30 - bob + flap * 0.45);
       ctx.lineTo(dir * 15, -16 - bob);
       ctx.lineTo(dir * 6, -15 - bob);
       ctx.closePath();
@@ -307,7 +367,6 @@ function drawWingsLayer(
 
   // Tier 4: Imperial Celestia Seraph Wings (layered white + royal gold + sky glow)
   for (const dir of [-1, 1]) {
-    // Outer upper pinion
     ctx.fillStyle = '#FFFFFF';
     ctx.strokeStyle = '#F59E0B';
     ctx.lineWidth = 1.4;
@@ -320,7 +379,6 @@ function drawWingsLayer(
     ctx.fill();
     ctx.stroke();
 
-    // Lower secondary cobalt/cerulean pinion
     ctx.fillStyle = '#DBEAFE';
     ctx.strokeStyle = '#1D4ED8';
     ctx.lineWidth = 1.1;
@@ -333,7 +391,6 @@ function drawWingsLayer(
     ctx.fill();
     ctx.stroke();
 
-    // Glowing resonance accent vein
     ctx.strokeStyle = accent;
     ctx.lineWidth = 1.3;
     ctx.beginPath();
@@ -350,7 +407,6 @@ function drawAttireLayer(
   accent: string
 ): void {
   if (tier === 1) {
-    // Ragtag patched slate jumpsuit
     ctx.fillStyle = '#475569';
     fillRoundedRect(ctx, -8, -25 - bob, 16, 17, 4);
     ctx.fillStyle = '#94A3B8';
@@ -361,7 +417,6 @@ function drawAttireLayer(
   }
 
   if (tier === 2) {
-    // Academy crisp white tunic + dark blue sash
     ctx.fillStyle = '#FFFFFF';
     ctx.strokeStyle = '#0B1F3A';
     ctx.lineWidth = 1.1;
@@ -375,7 +430,6 @@ function drawAttireLayer(
   }
 
   if (tier === 3) {
-    // Vanguard aerospace navy jacket with luminous telemetry sash
     ctx.fillStyle = '#13315C';
     fillRoundedRect(ctx, -8.5, -25.5 - bob, 17, 17.5, 5);
     ctx.fillStyle = '#FFFFFF';
@@ -385,18 +439,15 @@ function drawAttireLayer(
     return;
   }
 
-  // Tier 4: Imperial Sky-Regent Regalia (white & navy gilded coat + pauldrons)
   ctx.fillStyle = '#FFFFFF';
   ctx.strokeStyle = '#0B1F3A';
   ctx.lineWidth = 1.2;
   fillRoundedRect(ctx, -9, -26 - bob, 18, 18, 5);
   ctx.stroke();
 
-  // Royal navy chest tabard
   ctx.fillStyle = '#0B1F3A';
   ctx.fillRect(-4, -25 - bob, 8, 16);
 
-  // Gilded pauldrons & central diamond crest
   ctx.fillStyle = '#F59E0B';
   ctx.fillRect(-10, -25.5 - bob, 4.5, 4);
   ctx.fillRect(5.5, -25.5 - bob, 4.5, 4);
@@ -416,13 +467,12 @@ function drawHeadLayer(
   ctx: CanvasRenderingContext2D,
   headTier: number,
   bob: number,
-  facing: 1 | -1,
+  facingBlend: number,
   hairColor: string,
   accent: string
 ): void {
   const cy = -32 - bob;
 
-  // Stylized anime hair silhouette behind face
   ctx.fillStyle = hairColor;
   ctx.beginPath();
   ctx.arc(0, cy - 1, 8.6, Math.PI * 0.85, Math.PI * 2.15);
@@ -431,7 +481,6 @@ function drawHeadLayer(
   ctx.closePath();
   ctx.fill();
 
-  // Face / helmet base
   ctx.fillStyle = '#FFF7ED';
   ctx.strokeStyle = '#0B1F3A';
   ctx.lineWidth = 1.2;
@@ -440,7 +489,6 @@ function drawHeadLayer(
   ctx.fill();
   ctx.stroke();
 
-  // Anime bangs fringe
   ctx.fillStyle = hairColor;
   ctx.beginPath();
   ctx.moveTo(-7, cy - 2);
@@ -451,15 +499,12 @@ function drawHeadLayer(
   ctx.closePath();
   ctx.fill();
 
-  // Expressive eyes
-  const ex = facing === 1 ? 1.2 : -1.2;
+  const ex = Math.max(-1, Math.min(1, facingBlend)) * 1.2;
   ctx.fillStyle = '#0B1F3A';
   ctx.fillRect(-2.8 + ex, cy - 0.5, 1.8, 2.4);
   ctx.fillRect(1.5 + ex, cy - 0.5, 1.8, 2.4);
 
-  // Headgear per tier
   if (headTier === 1) {
-    // Cracked brass scrapyard goggles resting on forehead
     ctx.fillStyle = '#B45309';
     fillRoundedRect(ctx, -6.5, cy - 7.5, 13, 3.8, 1.8);
     ctx.fillStyle = '#E2E8F0';
@@ -468,13 +513,11 @@ function drawHeadLayer(
     ctx.arc(2.5, cy - 5.6, 1.7, 0, Math.PI * 2);
     ctx.fill();
   } else if (headTier === 2) {
-    // Academy Blueprint HUD Visor
     ctx.fillStyle = 'rgba(29, 78, 216, 0.82)';
     fillRoundedRect(ctx, -5.5 + ex * 0.5, cy - 2, 11, 3.6, 1.8);
     ctx.fillStyle = '#93C5FD';
     ctx.fillRect(-3 + ex * 0.5, cy - 1.2, 4, 1);
   } else if (headTier === 3) {
-    // Vanguard Telemetry Circlet
     ctx.strokeStyle = '#38BDF8';
     ctx.lineWidth = 1.8;
     ctx.beginPath();
@@ -489,7 +532,6 @@ function drawHeadLayer(
     ctx.closePath();
     ctx.fill();
   } else {
-    // Imperial Royal Crown Tiara
     ctx.fillStyle = '#F59E0B';
     ctx.beginPath();
     ctx.moveTo(-6, cy - 6);
@@ -510,7 +552,7 @@ function drawHeadLayer(
 function drawImperialHalo(ctx: CanvasRenderingContext2D, cx: number, cy: number, t: number): void {
   ctx.save();
   ctx.translate(cx, cy);
-  ctx.rotate(t * 0.6);
+  ctx.rotate(t * 0.55);
 
   ctx.strokeStyle = 'rgba(245, 158, 11, 0.85)';
   ctx.lineWidth = 1.3;
@@ -538,13 +580,12 @@ function drawRelicLayer(
   tier: number,
   t: number,
   bob: number,
-  facing: 1 | -1
+  facingBlend: number
 ): void {
-  const rx = facing * 12;
-  const floatY = -16 - bob + Math.sin(t * 4) * 2.5;
+  const rx = (facingBlend >= 0 ? 1 : -1) * Math.max(0.45, Math.abs(facingBlend)) * 12;
+  const floatY = -16 - bob * 0.6 + Math.sin(t * 3.1) * 2.4;
 
   if (tier === 1) {
-    // Simple wrench / slide rule at hip
     ctx.strokeStyle = '#94A3B8';
     ctx.lineWidth = 2;
     ctx.beginPath();
@@ -555,7 +596,6 @@ function drawRelicLayer(
   }
 
   if (tier === 2) {
-    // Academy Pitot-Multimeter wand
     ctx.fillStyle = '#0B1F3A';
     fillRoundedRect(ctx, rx * 0.75 - 2, -17 - bob, 4, 7, 1.5);
     ctx.fillStyle = '#38BDF8';
@@ -564,7 +604,6 @@ function drawRelicLayer(
   }
 
   if (tier === 3) {
-    // Floating Vanguard Holographic CFD Astrolabe
     ctx.strokeStyle = '#38BDF8';
     ctx.lineWidth = 1.2;
     ctx.beginPath();
@@ -577,7 +616,6 @@ function drawRelicLayer(
     return;
   }
 
-  // Tier 4: Orbiting Imperial Aether-Core Scepter
   const sx = rx * 1.35;
   const sy = floatY - 5;
   ctx.strokeStyle = '#F59E0B';

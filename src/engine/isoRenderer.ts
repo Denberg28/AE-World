@@ -12,23 +12,58 @@ import {
   isWalkable,
   type BuildingFootprint,
 } from '../data/worldMap';
-import { drawAeroHero } from './heroVisuals';
+import { computeHeroBob, drawAeroHero } from './heroVisuals';
+import { advanceWalkPhase, clampDt, damp, dampVelocity2D, smoothstep } from './motion';
 import { getHeroModifiers, getWorldRestorationPercent } from './state';
 import type { GameState, SectorId } from '../types/game';
 
-/* World — Isometric projection constants
-   Edit TILE_W and TILE_H (px) to zoom the 2.5D grid scale. Keep TILE_W = 2 * TILE_H for 2:1 dimetric clarity. */
+/* World — Isometric projection & camera/motion tuning
+   Edit TILE_W / TILE_H for zoom; edit CAMERA_DAMP_LAMBDA / HERO_ACCEL_LAMBDA to tune movement feel. */
 const TILE_W = 68;
 const TILE_H = 34;
-const BASE_HERO_SPEED = 4.2; // tiles per second
+const BASE_HERO_SPEED = 4.25; // tiles per second
+const HERO_ACCEL_LAMBDA = 15.0; // crisp response when starting movement
+const HERO_DECEL_LAMBDA = 11.5; // gentle coasting settle when releasing keys
+const CAMERA_DAMP_LAMBDA = 7.2; // spring-damped follow camera rate
+const CAMERA_LOOKAHEAD = 0.24; // subtle directional camera lead in grid tiles
 
 interface DriftParticle {
   x: number;
   y: number;
   vx: number;
   vy: number;
+  phase: number;
+  amp: number;
   size: number;
   alpha: number;
+}
+
+interface CloudBank {
+  /** Normalized base offset that scrolls smoothly in parallax space */
+  offsetX: number;
+  yRatio: number;
+  speedPx: number;
+  parallax: number;
+  rx: number;
+  ry: number;
+  opacity: number;
+}
+
+interface FootstepMote {
+  col: number;
+  row: number;
+  age: number;
+  maxAge: number;
+  driftX: number;
+  driftY: number;
+  radius: number;
+}
+
+interface ClickRipple {
+  col: number;
+  row: number;
+  age: number;
+  maxAge: number;
 }
 
 export interface IsoRendererCallbacks {
@@ -40,8 +75,8 @@ export interface IsoRendererCallbacks {
 }
 
 /* World — 2.5D Isometric Canvas Engine
-   Handles depth-sorted tiles, extruded 3D buildings, hero animation, scout UAV companion,
-   keyboard/click-to-move traversal, and progressive world purification visuals. */
+   Frame-rate-independent follow camera, inertia hero locomotion, layered parallax cloud banks,
+   curved wind ribbons, footstep motes, click ripples, and smooth sector purification transitions. */
 export class IsoWorldRenderer {
   private canvas: HTMLCanvasElement;
   private ctx: CanvasRenderingContext2D;
@@ -57,14 +92,47 @@ export class IsoWorldRenderer {
   private keys = new Set<string>();
   private heroX = 7.5;
   private heroY = 7.5;
+  private velX = 0;
+  private velY = 0;
+  private camX = 7.5;
+  private camY = 7.5;
+
   private heroFacing: 1 | -1 = 1;
-  private isMoving = false;
+  private facingBlend = 1;
+  private moveBlend = 0;
+  private walkPhase = 0;
+  private capeLagX = 0;
+
+  private displayRestoration = 0;
+  private sectorRestoreAlpha: Record<SectorId, number> = {
+    wind_tunnel: 0,
+    avionics_bench: 0,
+    airframe_hangar: 0,
+    propulsion_cell: 0,
+    uav_ops: 0,
+    sky_spire: 0,
+  };
+  private sectorHoverAlpha: Record<SectorId, number> = {
+    wind_tunnel: 0,
+    avionics_bench: 0,
+    airframe_hangar: 0,
+    propulsion_cell: 0,
+    uav_ops: 0,
+    sky_spire: 0,
+  };
+
   private clickTarget: { x: number; y: number; pendingSector?: SectorId } | null = null;
   private hoveredSector: SectorId | null = null;
   private lastNearSector: SectorId | null = null;
   private posSaveCooldown = 0;
+  private lastSavedX = 7.5;
+  private lastSavedY = 7.5;
 
   private particles: DriftParticle[] = [];
+  private clouds: CloudBank[] = [];
+  private footsteps: FootstepMote[] = [];
+  private footstepTimer = 0;
+  private ripples: ClickRipple[] = [];
 
   constructor(canvas: HTMLCanvasElement, callbacks: IsoRendererCallbacks) {
     this.canvas = canvas;
@@ -75,11 +143,20 @@ export class IsoWorldRenderer {
     this.ctx = context;
     this.callbacks = callbacks;
 
-    const initialPos = callbacks.getState().heroPos;
-    this.heroX = initialPos.x;
-    this.heroY = initialPos.y;
+    const initialState = callbacks.getState();
+    this.heroX = initialState.heroPos.x;
+    this.heroY = initialState.heroPos.y;
+    this.camX = this.heroX;
+    this.camY = this.heroY;
+    this.lastSavedX = this.heroX;
+    this.lastSavedY = this.heroY;
 
-    this.initParticles();
+    this.displayRestoration = getWorldRestorationPercent(initialState) / 100;
+    for (const id of initialState.restoredSectorIds) {
+      this.sectorRestoreAlpha[id] = 1;
+    }
+
+    this.initEnvironment();
     this.bindEvents();
     this.handleResize();
   }
@@ -87,7 +164,7 @@ export class IsoWorldRenderer {
   public start(): void {
     this.lastTimestamp = performance.now();
     const tick = (now: number) => {
-      const dt = Math.min(0.05, Math.max(0.001, (now - this.lastTimestamp) / 1000));
+      const dt = clampDt((now - this.lastTimestamp) / 1000);
       this.lastTimestamp = now;
       this.animTime += dt;
       this.update(dt);
@@ -101,17 +178,21 @@ export class IsoWorldRenderer {
     const pos = this.callbacks.getState().heroPos;
     this.heroX = pos.x;
     this.heroY = pos.y;
+    this.camX = pos.x;
+    this.camY = pos.y;
+    this.velX = 0;
+    this.velY = 0;
+    this.moveBlend = 0;
     this.clickTarget = null;
   }
 
   public walkToSector(sectorId: SectorId): void {
     const b = SECTOR_BUILDINGS.find((item) => item.sectorId === sectorId);
     if (!b) return;
-    this.clickTarget = {
-      x: b.padTile.col + 0.5,
-      y: b.padTile.row + 0.5,
-      pendingSector: sectorId,
-    };
+    const tx = b.padTile.col + 0.5;
+    const ty = b.padTile.row + 0.5;
+    this.clickTarget = { x: tx, y: ty, pendingSector: sectorId };
+    this.spawnRipple(tx, ty);
   }
 
   public destroy(): void {
@@ -119,24 +200,45 @@ export class IsoWorldRenderer {
     this.resizeObserver?.disconnect();
     window.removeEventListener('keydown', this.onKeyDown);
     window.removeEventListener('keyup', this.onKeyUp);
+    window.removeEventListener('blur', this.onWindowBlur);
     this.canvas.removeEventListener('click', this.onCanvasClick);
     this.canvas.removeEventListener('mousemove', this.onCanvasMove);
   }
 
-  private initParticles(): void {
-    this.particles = Array.from({ length: 28 }, (_, i) => ({
-      x: (i * 97) % 1200,
-      y: (i * 53) % 700,
-      vx: 14 + (i % 5) * 6,
-      vy: -4 + (i % 3) * 3,
+  private initEnvironment(): void {
+    this.particles = Array.from({ length: 30 }, (_, i) => ({
+      x: (i * 97) % 1280,
+      y: (i * 53) % 720,
+      vx: 16 + (i % 5) * 6.5,
+      vy: -3 + (i % 3) * 2.2,
+      phase: i * 0.9,
+      amp: 2.2 + (i % 3) * 1.4,
       size: 2 + (i % 3),
-      alpha: 0.25 + (i % 4) * 0.1,
+      alpha: 0.22 + (i % 4) * 0.09,
     }));
+
+    this.clouds = [
+      { offsetX: 120, yRatio: 0.16, speedPx: 8, parallax: 0.14, rx: 145, ry: 30, opacity: 0.22 },
+      { offsetX: 540, yRatio: 0.24, speedPx: 11, parallax: 0.18, rx: 165, ry: 34, opacity: 0.25 },
+      { offsetX: 980, yRatio: 0.14, speedPx: 9, parallax: 0.15, rx: 130, ry: 26, opacity: 0.2 },
+      { offsetX: 280, yRatio: 0.54, speedPx: 14, parallax: 0.24, rx: 180, ry: 38, opacity: 0.28 },
+      { offsetX: 820, yRatio: 0.62, speedPx: 16, parallax: 0.26, rx: 160, ry: 34, opacity: 0.24 },
+      { offsetX: 460, yRatio: 0.84, speedPx: 19, parallax: 0.32, rx: 205, ry: 42, opacity: 0.3 },
+      { offsetX: 1080, yRatio: 0.8, speedPx: 15, parallax: 0.28, rx: 175, ry: 36, opacity: 0.26 },
+    ];
+  }
+
+  private spawnRipple(col: number, row: number): void {
+    this.ripples.push({ col, row, age: 0, maxAge: 0.65 });
+    if (this.ripples.length > 6) {
+      this.ripples.shift();
+    }
   }
 
   private bindEvents(): void {
     window.addEventListener('keydown', this.onKeyDown);
     window.addEventListener('keyup', this.onKeyUp);
+    window.addEventListener('blur', this.onWindowBlur);
     this.canvas.addEventListener('click', this.onCanvasClick);
     this.canvas.addEventListener('mousemove', this.onCanvasMove);
 
@@ -145,6 +247,10 @@ export class IsoWorldRenderer {
       this.resizeObserver.observe(this.canvas.parentElement);
     }
   }
+
+  private onWindowBlur = (): void => {
+    this.keys.clear();
+  };
 
   private handleResize(): void {
     const parent = this.canvas.parentElement;
@@ -182,10 +288,10 @@ export class IsoWorldRenderer {
   };
 
   private getCameraOffset(): { ox: number; oy: number } {
-    const heroIso = this.gridToIso(this.heroX, this.heroY);
+    const camIso = this.gridToIso(this.camX, this.camY);
     return {
-      ox: this.width * 0.5 - heroIso.x,
-      oy: this.height * 0.54 - heroIso.y,
+      ox: this.width * 0.5 - camIso.x,
+      oy: this.height * 0.54 - camIso.y,
     };
   }
 
@@ -234,7 +340,6 @@ export class IsoWorldRenderer {
       return;
     }
 
-    // Clicking directly on a sector pad also opens it on arrival
     const padBuilding = SECTOR_BUILDINGS.find(
       (b) => b.padTile.col === tc && b.padTile.row === tr
     );
@@ -245,24 +350,26 @@ export class IsoWorldRenderer {
 
     if (isWalkable(col, row)) {
       this.clickTarget = { x: col, y: row };
+      this.spawnRipple(col, row);
     }
   };
 
   private update(dt: number): void {
     const state = this.callbacks.getState();
     const mods = getHeroModifiers(state);
-    const speed = BASE_HERO_SPEED * mods.moveSpeedMultiplier;
+    const maxSpeed = BASE_HERO_SPEED * mods.moveSpeedMultiplier;
 
-    let dx = 0;
-    let dy = 0;
+    let targetVx = 0;
+    let targetVy = 0;
 
     if (!this.callbacks.isModalOpen()) {
-      // Screen-aligned isometric directional controls (W=up-screen, S=down-screen, A=left, D=right)
       const up = this.keys.has('w') || this.keys.has('arrowup');
       const down = this.keys.has('s') || this.keys.has('arrowdown');
       const left = this.keys.has('a') || this.keys.has('arrowleft');
       const right = this.keys.has('d') || this.keys.has('arrowright');
 
+      let dx = 0;
+      let dy = 0;
       if (up) {
         dx -= 1;
         dy -= 1;
@@ -279,43 +386,135 @@ export class IsoWorldRenderer {
         dx += 1;
         dy -= 1;
       }
-    }
 
-    if (dx !== 0 || dy !== 0) {
-      const len = Math.hypot(dx, dy);
-      this.tryMoveHero((dx / len) * speed * dt, (dy / len) * speed * dt);
-      this.isMoving = true;
-    } else if (this.clickTarget) {
-      const tx = this.clickTarget.x - this.heroX;
-      const ty = this.clickTarget.y - this.heroY;
-      const dist = Math.hypot(tx, ty);
-      if (dist < 0.14) {
-        const pending = this.clickTarget.pendingSector;
-        this.clickTarget = null;
-        this.isMoving = false;
-        if (pending) {
-          this.callbacks.onInteractSector(pending);
-        }
-      } else {
-        const step = Math.min(dist, speed * dt);
-        const moved = this.tryMoveHero((tx / dist) * step, (ty / dist) * step);
-        this.isMoving = moved;
-        if (!moved) {
-          // Stop cleanly if blocked by a building corner
+      if (dx !== 0 || dy !== 0) {
+        const len = Math.hypot(dx, dy);
+        targetVx = (dx / len) * maxSpeed;
+        targetVy = (dy / len) * maxSpeed;
+      } else if (this.clickTarget) {
+        const tx = this.clickTarget.x - this.heroX;
+        const ty = this.clickTarget.y - this.heroY;
+        const dist = Math.hypot(tx, ty);
+        if (dist < 0.14) {
+          const pending = this.clickTarget.pendingSector;
           this.clickTarget = null;
+          if (pending) {
+            this.callbacks.onInteractSector(pending);
+          }
+        } else {
+          // Smooth arrival ease-out over final 0.9 tiles so hero glides naturally to rest
+          const arrivalScale = Math.max(0.28, smoothstep(0.08, 0.9, dist));
+          targetVx = (tx / dist) * maxSpeed * arrivalScale;
+          targetVy = (ty / dist) * maxSpeed * arrivalScale;
         }
       }
-    } else {
-      this.isMoving = false;
     }
 
-    if (dx - dy > 0.05) this.heroFacing = 1;
-    else if (dx - dy < -0.05) this.heroFacing = -1;
+    // Smooth inertia velocity damping
+    const nextVel = dampVelocity2D(
+      this.velX,
+      this.velY,
+      targetVx,
+      targetVy,
+      HERO_ACCEL_LAMBDA,
+      HERO_DECEL_LAMBDA,
+      dt
+    );
+    this.velX = nextVel.vx;
+    this.velY = nextVel.vy;
 
-    // Periodic hero position sync to state (non-blocking)
+    const prevX = this.heroX;
+    const prevY = this.heroY;
+    if (Math.hypot(this.velX, this.velY) > 0.005) {
+      const moved = this.tryMoveHero(this.velX * dt, this.velY * dt);
+      if (!moved && this.clickTarget) {
+        this.clickTarget = null;
+        this.velX = 0;
+        this.velY = 0;
+      }
+    }
+
+    // Derive actual traveled screen velocity for organic animation blending & cape lag
+    const actualVx = (this.heroX - prevX) / dt;
+    const actualVy = (this.heroY - prevY) / dt;
+    const actualSpeed = Math.hypot(actualVx, actualVy);
+    const normalizedSpeed = Math.min(1, actualSpeed / Math.max(1, maxSpeed));
+
+    this.moveBlend = damp(this.moveBlend, normalizedSpeed, 10.5, dt);
+    this.walkPhase = advanceWalkPhase(this.walkPhase, this.moveBlend, dt);
+
+    const screenVelX = actualVx - actualVy;
+    if (screenVelX > 0.18) this.heroFacing = 1;
+    else if (screenVelX < -0.18) this.heroFacing = -1;
+    this.facingBlend = damp(this.facingBlend, this.heroFacing, 10.0, dt);
+
+    const targetCapeLag = Math.max(-6, Math.min(6, -screenVelX * 1.15));
+    this.capeLagX = damp(this.capeLagX, targetCapeLag, 7.5, dt);
+
+    // Spring-damped follow camera with gentle directional look-ahead
+    const lookX = (this.velX / Math.max(1, maxSpeed)) * CAMERA_LOOKAHEAD;
+    const lookY = (this.velY / Math.max(1, maxSpeed)) * CAMERA_LOOKAHEAD;
+    this.camX = damp(this.camX, this.heroX + lookX, CAMERA_DAMP_LAMBDA, dt);
+    this.camY = damp(this.camY, this.heroY + lookY, CAMERA_DAMP_LAMBDA, dt);
+
+    // Smooth global & per-sector restoration and hover transitions
+    const targetRestoration = getWorldRestorationPercent(state) / 100;
+    this.displayRestoration = damp(this.displayRestoration, targetRestoration, 2.4, dt);
+
+    const restoredSet = new Set(state.restoredSectorIds);
+    for (const b of SECTOR_BUILDINGS) {
+      const id = b.sectorId;
+      this.sectorRestoreAlpha[id] = damp(
+        this.sectorRestoreAlpha[id],
+        restoredSet.has(id) ? 1 : 0,
+        2.8,
+        dt
+      );
+      const isHighlighted = this.hoveredSector === id || this.lastNearSector === id;
+      this.sectorHoverAlpha[id] = damp(this.sectorHoverAlpha[id], isHighlighted ? 1 : 0, 10.0, dt);
+    }
+
+    // Spawn gentle slipstream footstep motes while moving
+    this.footstepTimer -= dt;
+    if (this.moveBlend > 0.35 && this.footstepTimer <= 0) {
+      this.footstepTimer = 0.14;
+      this.footsteps.push({
+        col: this.heroX,
+        row: this.heroY,
+        age: 0,
+        maxAge: 0.55,
+        driftX: -screenVelX * 4,
+        driftY: -6,
+        radius: 2.8,
+      });
+      if (this.footsteps.length > 18) {
+        this.footsteps.shift();
+      }
+    }
+
+    for (let i = this.footsteps.length - 1; i >= 0; i -= 1) {
+      this.footsteps[i].age += dt;
+      if (this.footsteps[i].age >= this.footsteps[i].maxAge) {
+        this.footsteps.splice(i, 1);
+      }
+    }
+
+    for (let i = this.ripples.length - 1; i >= 0; i -= 1) {
+      this.ripples[i].age += dt;
+      if (this.ripples[i].age >= this.ripples[i].maxAge) {
+        this.ripples.splice(i, 1);
+      }
+    }
+
+    // Save hero position only when moved meaningfully (avoids idle localStorage hitching)
     this.posSaveCooldown -= dt;
-    if (this.posSaveCooldown <= 0) {
-      this.posSaveCooldown = 0.6;
+    if (
+      this.posSaveCooldown <= 0 &&
+      Math.hypot(this.heroX - this.lastSavedX, this.heroY - this.lastSavedY) > 0.03
+    ) {
+      this.posSaveCooldown = 0.65;
+      this.lastSavedX = this.heroX;
+      this.lastSavedY = this.heroY;
       this.callbacks.onHeroMove({
         x: Math.round(this.heroX * 100) / 100,
         y: Math.round(this.heroY * 100) / 100,
@@ -328,13 +527,19 @@ export class IsoWorldRenderer {
       this.callbacks.onNearSectorChange(near);
     }
 
-    // Drift particles (atmospheric corruption -> clean airflow streaks)
+    // Smooth sinusoidal wind-stream particle drift
     for (const p of this.particles) {
       p.x += p.vx * dt;
-      p.y += p.vy * dt;
-      if (p.x > this.width + 20) p.x = -20;
-      if (p.y < -20) p.y = this.height + 20;
-      if (p.y > this.height + 20) p.y = -20;
+      p.y += (p.vy + Math.sin(this.animTime * 1.4 + p.phase) * p.amp) * dt;
+      if (p.x > this.width + 36) p.x = -36;
+      if (p.y < -28) p.y = this.height + 28;
+      if (p.y > this.height + 28) p.y = -28;
+    }
+
+    // Smooth cloud bank drift
+    const wrapW = this.width + 440;
+    for (const cloud of this.clouds) {
+      cloud.offsetX = (cloud.offsetX + cloud.speedPx * dt) % wrapW;
     }
   }
 
@@ -346,10 +551,14 @@ export class IsoWorldRenderer {
     if (isWalkable(nextX, this.heroY)) {
       this.heroX = nextX;
       moved = true;
+    } else {
+      this.velX *= 0.25;
     }
     if (isWalkable(this.heroX, nextY)) {
       this.heroY = nextY;
       moved = true;
+    } else {
+      this.velY *= 0.25;
     }
     return moved;
   }
@@ -357,12 +566,11 @@ export class IsoWorldRenderer {
   private render(): void {
     const ctx = this.ctx;
     const state = this.callbacks.getState();
-    const restoration = getWorldRestorationPercent(state) / 100;
-    const restoredSet = new Set(state.restoredSectorIds);
+    const restoration = this.displayRestoration;
     const mods = getHeroModifiers(state);
     const { ox, oy } = this.getCameraOffset();
 
-    // 1. Background sky backdrop shifts from corrupted deep slate-navy to bright skybound Celestia blueprint
+    // 1. Background sky backdrop smoothly shifts from corrupted deep slate-navy to bright skybound Celestia blueprint
     const bgGrad = ctx.createLinearGradient(0, 0, 0, this.height);
     bgGrad.addColorStop(0, lerpColor('#08172E', '#0F294A', restoration));
     bgGrad.addColorStop(0.5, lerpColor('#132948', '#CFE3FA', restoration));
@@ -370,23 +578,34 @@ export class IsoWorldRenderer {
     ctx.fillStyle = bgGrad;
     ctx.fillRect(0, 0, this.width, this.height);
 
-    // Drifting sky-sea cloud banks beneath the floating archipelago
-    for (let i = 0; i < 6; i += 1) {
-      const cx = ((this.animTime * (8 + i * 2) + i * 240) % (this.width + 260)) - 130;
-      const cy = 70 + (i % 3) * (this.height * 0.34);
+    // Layered drifting sky-sea cloud banks with smooth camera parallax
+    const camIso = this.gridToIso(this.camX - 7.5, this.camY - 7.5);
+    const wrapW = this.width + 440;
+    for (const cloud of this.clouds) {
+      const rawX = (cloud.offsetX - camIso.x * cloud.parallax) % wrapW;
+      const cx = (rawX < 0 ? rawX + wrapW : rawX) - 220;
+      const cy =
+        cloud.yRatio * this.height -
+        camIso.y * cloud.parallax * 0.5 +
+        Math.sin(this.animTime * 0.45 + cloud.yRatio * 6) * 4;
+
+      const alpha = cloud.opacity * (0.45 + restoration * 0.75);
       ctx.fillStyle =
-        restoration > 0.4
-          ? `rgba(255, 255, 255, ${0.24 + (i % 2) * 0.12})`
-          : `rgba(148, 179, 214, ${0.1 + (i % 2) * 0.06})`;
+        restoration > 0.35
+          ? `rgba(255, 255, 255, ${alpha})`
+          : `rgba(148, 179, 214, ${alpha * 0.75})`;
       ctx.beginPath();
-      ctx.ellipse(cx, cy, 110 + (i % 3) * 30, 26 + (i % 2) * 10, 0, 0, Math.PI * 2);
+      ctx.ellipse(cx, cy, cloud.rx, cloud.ry, 0, 0, Math.PI * 2);
+      ctx.ellipse(cx - cloud.rx * 0.42, cy + 5, cloud.rx * 0.62, cloud.ry * 0.72, 0, 0, Math.PI * 2);
+      ctx.ellipse(cx + cloud.rx * 0.45, cy + 4, cloud.rx * 0.58, cloud.ry * 0.68, 0, 0, Math.PI * 2);
       ctx.fill();
     }
 
-    // Subtle celestial blueprint grid lines in sky
-    ctx.strokeStyle = restoration > 0.5 ? 'rgba(11, 31, 58, 0.05)' : 'rgba(255, 255, 255, 0.05)';
+    // Subtle parallax blueprint coordinate lines in sky
+    const gridShift = ((-camIso.x * 0.15) % 64 + 64) % 64;
+    ctx.strokeStyle = restoration > 0.5 ? 'rgba(11, 31, 58, 0.05)' : 'rgba(255, 255, 255, 0.045)';
     ctx.lineWidth = 1;
-    for (let x = 0; x < this.width; x += 64) {
+    for (let x = gridShift; x < this.width; x += 64) {
       ctx.beginPath();
       ctx.moveTo(x, 0);
       ctx.lineTo(x, this.height);
@@ -420,19 +639,52 @@ export class IsoWorldRenderer {
     // 2. Ground tiles (back-to-front painter's order)
     for (let row = 0; row < MAP_SIZE; row += 1) {
       for (let col = 0; col < MAP_SIZE; col += 1) {
-        this.drawTile(col, row, WORLD_GRID[row][col], ox, oy, restoration, restoredSet);
+        this.drawTile(col, row, WORLD_GRID[row][col], ox, oy, restoration);
       }
     }
 
-    // Click target reticle (cerulean Genshin-style waypoint ring)
+    // Expanding smooth click ripples on ground
+    for (const rip of this.ripples) {
+      const p = this.gridToIso(rip.col, rip.row);
+      const prog = rip.age / rip.maxAge;
+      const eased = 1 - Math.pow(1 - prog, 3);
+      const rad = 6 + eased * 20;
+      ctx.strokeStyle = `rgba(56, 189, 248, ${(1 - prog) * 0.8})`;
+      ctx.lineWidth = 2 * (1 - prog * 0.5);
+      ctx.beginPath();
+      ctx.ellipse(p.x + ox, p.y + oy, rad * 1.4, rad * 0.7, 0, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+
+    // Active click target reticle
     if (this.clickTarget) {
       const p = this.gridToIso(this.clickTarget.x, this.clickTarget.y);
-      const pulse = 6 + Math.sin(this.animTime * 7) * 2.5;
-      ctx.strokeStyle = '#38BDF8';
-      ctx.lineWidth = 2;
+      const pulse = 7 + Math.sin(this.animTime * 5.2) * 2.0;
+      ctx.strokeStyle = 'rgba(29, 78, 216, 0.85)';
+      ctx.lineWidth = 1.8;
       ctx.beginPath();
-      ctx.ellipse(p.x + ox, p.y + oy, pulse * 1.4, pulse * 0.7, 0, 0, Math.PI * 2);
+      ctx.ellipse(p.x + ox, p.y + oy, pulse * 1.35, pulse * 0.68, 0, 0, Math.PI * 2);
       ctx.stroke();
+    }
+
+    // Soft footstep wind-motes on tarmac
+    for (const mote of this.footsteps) {
+      const p = this.gridToIso(mote.col, mote.row);
+      const prog = mote.age / mote.maxAge;
+      const fade = (1 - prog) * 0.45;
+      ctx.fillStyle =
+        mods.buildStars >= 5
+          ? `rgba(251, 191, 36, ${fade})`
+          : `rgba(56, 189, 248, ${fade})`;
+      ctx.beginPath();
+      ctx.arc(
+        p.x + ox + mote.driftX * prog,
+        p.y + oy + mote.driftY * prog,
+        mote.radius * (1 - prog * 0.45),
+        0,
+        Math.PI * 2
+      );
+      ctx.fill();
     }
 
     // 3. Depth-sorted entities: 6 Buildings + Waypoint Pylons + Hero
@@ -440,22 +692,17 @@ export class IsoWorldRenderer {
     const drawables: Drawable[] = [];
 
     for (const b of SECTOR_BUILDINGS) {
+      const restoreAlpha = this.sectorRestoreAlpha[b.sectorId];
+      const hoverAlpha = this.sectorHoverAlpha[b.sectorId];
+
       drawables.push({
         depth: b.col + b.width * 0.5 + b.row + b.depth * 0.5,
-        draw: () =>
-          this.drawBuilding(
-            b,
-            ox,
-            oy,
-            restoredSet.has(b.sectorId),
-            this.hoveredSector === b.sectorId || this.lastNearSector === b.sectorId
-          ),
+        draw: () => this.drawBuilding(b, ox, oy, restoreAlpha, hoverAlpha),
       });
 
-      // Glowing Resonance Waypoint crystal beside each sector pad
       drawables.push({
         depth: b.padTile.col + b.padTile.row + 0.05,
-        draw: () => this.drawWaypointPylon(b.padTile.col, b.padTile.row, ox, oy, restoredSet.has(b.sectorId)),
+        draw: () => this.drawWaypointPylon(b.padTile.col, b.padTile.row, ox, oy, restoreAlpha),
       });
     }
 
@@ -469,25 +716,25 @@ export class IsoWorldRenderer {
       item.draw();
     }
 
-    // Draw hero callsign pill on top so adjacent building labels never occlude it
+    // Hero callsign overlay above all buildings
     this.drawHeroBadgeOverlay(ox, oy, state);
 
-    // 4. Atmospheric wind-streams & sky-motes
+    // 4. Curved sinusoidal sky wind-ribbons & gentle motes
     for (const p of this.particles) {
-      if (restoration < 0.65) {
-        ctx.fillStyle = `rgba(191, 219, 254, ${p.alpha * 0.8})`;
-        ctx.fillRect(p.x, p.y, p.size * 3.5, 1.5);
-      } else {
-        ctx.strokeStyle = `rgba(56, 189, 248, ${p.alpha * 0.65})`;
-        ctx.lineWidth = 1.4;
-        ctx.beginPath();
-        ctx.moveTo(p.x, p.y);
-        ctx.quadraticCurveTo(p.x + 12, p.y - 4, p.x + 26, p.y - 1);
-        ctx.stroke();
-      }
+      const wave = Math.sin(this.animTime * 2.2 + p.phase) * 3.5;
+      const ribbonLen = 14 + restoration * 18;
+      ctx.strokeStyle =
+        restoration > 0.35
+          ? `rgba(56, 189, 248, ${p.alpha * (0.45 + restoration * 0.4)})`
+          : `rgba(191, 219, 254, ${p.alpha * 0.55})`;
+      ctx.lineWidth = 1.25;
+      ctx.beginPath();
+      ctx.moveTo(p.x, p.y);
+      ctx.quadraticCurveTo(p.x + ribbonLen * 0.5, p.y - wave, p.x + ribbonLen, p.y);
+      ctx.stroke();
     }
 
-    // 5. Minimal bottom-left campus compass / legend pill inside canvas
+    // 5. Minimal bottom-left campus legend pill inside canvas
     this.drawCanvasHudHints(restoration);
   }
 
@@ -497,8 +744,7 @@ export class IsoWorldRenderer {
     tileType: number,
     ox: number,
     oy: number,
-    restoration: number,
-    restoredSet: Set<SectorId>
+    restoration: number
   ): void {
     const ctx = this.ctx;
     const top = this.gridToIso(col, row);
@@ -514,7 +760,6 @@ export class IsoWorldRenderer {
     ctx.closePath();
 
     if (tileType === 0) {
-      // Perimeter apron
       ctx.fillStyle = lerpColor('#132540', '#C7D9EE', restoration);
       ctx.fill();
       ctx.strokeStyle = 'rgba(11, 31, 58, 0.14)';
@@ -530,11 +775,11 @@ export class IsoWorldRenderer {
       ctx.lineWidth = 0.8;
       ctx.stroke();
 
-      // White runway centerline dash
       if (col === 7 && row % 2 === 1) {
         const c1 = this.gridToIso(col + 1, row + 0.25);
         const c2 = this.gridToIso(col + 1, row + 0.75);
-        ctx.strokeStyle = restoration > 0.3 ? '#FFFFFF' : 'rgba(255,255,255,0.45)';
+        const glow = 0.45 + restoration * 0.55;
+        ctx.strokeStyle = `rgba(255, 255, 255, ${glow})`;
         ctx.lineWidth = 2.2;
         ctx.beginPath();
         ctx.moveTo(c1.x + ox, c1.y + oy);
@@ -548,17 +793,16 @@ export class IsoWorldRenderer {
       const building = SECTOR_BUILDINGS.find(
         (b) => b.padTile.col === col && b.padTile.row === row
       );
-      const isRestored = building ? restoredSet.has(building.sectorId) : false;
-      ctx.fillStyle = isRestored ? '#DBEAFE' : '#E2E8F0';
+      const rAlpha = building ? this.sectorRestoreAlpha[building.sectorId] : 0;
+      ctx.fillStyle = lerpColor('#E2E8F0', '#DBEAFE', rAlpha);
       ctx.fill();
-      ctx.strokeStyle = isRestored ? '#1D4ED8' : '#0B1F3A';
-      ctx.lineWidth = 2;
+      ctx.strokeStyle = lerpColor('#0B1F3A', '#1D4ED8', rAlpha);
+      ctx.lineWidth = 1.8;
       ctx.stroke();
 
-      // Pulsing interaction diamond
       const center = this.gridToIso(col + 0.5, row + 0.5);
-      const r = 4.5 + Math.sin(this.animTime * 4.5) * 1.5;
-      ctx.fillStyle = isRestored ? '#1D4ED8' : '#0B1F3A';
+      const r = 4.2 + Math.sin(this.animTime * 3.2) * 1.1;
+      ctx.fillStyle = lerpColor('#0B1F3A', '#1D4ED8', rAlpha);
       ctx.beginPath();
       ctx.arc(center.x + ox, center.y + oy, r, 0, Math.PI * 2);
       ctx.fill();
@@ -571,7 +815,6 @@ export class IsoWorldRenderer {
       return;
     }
 
-    // Standard walkable white-blueprint tarmac tile
     const checker = (col + row) % 2 === 0;
     ctx.fillStyle = checker
       ? lerpColor('#D8E2EE', '#FFFFFF', restoration)
@@ -586,12 +829,13 @@ export class IsoWorldRenderer {
     b: BuildingFootprint,
     ox: number,
     oy: number,
-    isRestored: boolean,
-    isHighlighted: boolean
+    restoreAlpha: number,
+    hoverAlpha: number
   ): void {
     const ctx = this.ctx;
     const sector = getSectorById(b.sectorId);
     const h = b.heightPx;
+    const isRestored = restoreAlpha > 0.5;
 
     const pTop = this.gridToIso(b.col, b.row);
     const pRight = this.gridToIso(b.col + b.width, b.row);
@@ -608,30 +852,33 @@ export class IsoWorldRenderer {
     ctx.closePath();
     ctx.fill();
 
-    // Left wall (west-facing)
+    const edgeColor = lerpColor('#0B1F3A', '#1D4ED8', Math.max(hoverAlpha, restoreAlpha * 0.8));
+    const edgeWidth = 1 + hoverAlpha * 1.2;
+
+    // Left wall
     ctx.beginPath();
     ctx.moveTo(pLeft.x + ox, pLeft.y + oy);
     ctx.lineTo(pBottom.x + ox, pBottom.y + oy);
     ctx.lineTo(pBottom.x + ox, pBottom.y + oy - h);
     ctx.lineTo(pLeft.x + ox, pLeft.y + oy - h);
     ctx.closePath();
-    ctx.fillStyle = isRestored ? '#13315C' : '#263850';
+    ctx.fillStyle = lerpColor('#263850', '#13315C', restoreAlpha);
     ctx.fill();
-    ctx.strokeStyle = isHighlighted ? '#1D4ED8' : '#0B1F3A';
-    ctx.lineWidth = isHighlighted ? 2 : 1;
+    ctx.strokeStyle = edgeColor;
+    ctx.lineWidth = edgeWidth;
     ctx.stroke();
 
-    // Right wall (south-facing, brighter sunlit side)
+    // Right wall (sunlit)
     ctx.beginPath();
     ctx.moveTo(pBottom.x + ox, pBottom.y + oy);
     ctx.lineTo(pRight.x + ox, pRight.y + oy);
     ctx.lineTo(pRight.x + ox, pRight.y + oy - h);
     ctx.lineTo(pBottom.x + ox, pBottom.y + oy - h);
     ctx.closePath();
-    ctx.fillStyle = isRestored ? '#E8F0FA' : '#94A6BD';
+    ctx.fillStyle = lerpColor('#94A6BD', '#E8F0FA', restoreAlpha);
     ctx.fill();
-    ctx.strokeStyle = isHighlighted ? '#1D4ED8' : '#0B1F3A';
-    ctx.lineWidth = isHighlighted ? 2 : 1;
+    ctx.strokeStyle = edgeColor;
+    ctx.lineWidth = edgeWidth;
     ctx.stroke();
 
     // Roof surface
@@ -641,86 +888,88 @@ export class IsoWorldRenderer {
     ctx.lineTo(pBottom.x + ox, pBottom.y + oy - h);
     ctx.lineTo(pLeft.x + ox, pLeft.y + oy - h);
     ctx.closePath();
-    ctx.fillStyle = isRestored ? '#FFFFFF' : '#CBD5E1';
+    ctx.fillStyle = lerpColor('#CBD5E1', '#FFFFFF', restoreAlpha);
     ctx.fill();
-    ctx.strokeStyle = isRestored ? '#1D4ED8' : '#0B1F3A';
-    ctx.lineWidth = isHighlighted ? 2.4 : 1.4;
+    ctx.strokeStyle = edgeColor;
+    ctx.lineWidth = 1.3 + hoverAlpha * 1.1;
     ctx.stroke();
 
-    // Roof aerospace feature per sector
     const roofCenter = {
       x: (pTop.x + pBottom.x) * 0.5 + ox,
       y: (pTop.y + pBottom.y) * 0.5 + oy - h,
     };
 
     if (b.sectorId === 'sky_spire') {
-      // Control Tower Spire + rotating radar bar
-      ctx.strokeStyle = isRestored ? '#1D4ED8' : '#475569';
+      ctx.strokeStyle = lerpColor('#475569', '#1D4ED8', restoreAlpha);
       ctx.lineWidth = 3;
       ctx.beginPath();
       ctx.moveTo(roofCenter.x, roofCenter.y);
       ctx.lineTo(roofCenter.x, roofCenter.y - 26);
       ctx.stroke();
 
-      const spin = isRestored ? Math.cos(this.animTime * 3) * 14 : 9;
-      ctx.strokeStyle = isRestored ? '#0B1F3A' : '#64748B';
+      const spin = Math.cos(this.animTime * (0.8 + restoreAlpha * 1.6)) * 14;
+      ctx.strokeStyle = lerpColor('#64748B', '#0B1F3A', restoreAlpha);
       ctx.lineWidth = 3;
       ctx.beginPath();
       ctx.moveTo(roofCenter.x - spin, roofCenter.y - 24);
       ctx.lineTo(roofCenter.x + spin, roofCenter.y - 24);
       ctx.stroke();
 
-      if (isRestored) {
-        // Sky restoration light beacon
-        const grad = ctx.createLinearGradient(roofCenter.x, roofCenter.y - 26, roofCenter.x, roofCenter.y - 120);
-        grad.addColorStop(0, 'rgba(29, 78, 216, 0.45)');
+      if (restoreAlpha > 0.05) {
+        const grad = ctx.createLinearGradient(
+          roofCenter.x,
+          roofCenter.y - 26,
+          roofCenter.x,
+          roofCenter.y - 125
+        );
+        grad.addColorStop(0, `rgba(29, 78, 216, ${0.42 * restoreAlpha})`);
         grad.addColorStop(1, 'rgba(29, 78, 216, 0)');
         ctx.fillStyle = grad;
         ctx.beginPath();
         ctx.moveTo(roofCenter.x - 4, roofCenter.y - 26);
         ctx.lineTo(roofCenter.x + 4, roofCenter.y - 26);
-        ctx.lineTo(roofCenter.x + 24, roofCenter.y - 120);
-        ctx.lineTo(roofCenter.x - 24, roofCenter.y - 120);
+        ctx.lineTo(roofCenter.x + 24, roofCenter.y - 125);
+        ctx.lineTo(roofCenter.x - 24, roofCenter.y - 125);
         ctx.closePath();
         ctx.fill();
       }
     } else if (b.sectorId === 'uav_ops') {
-      // Helipad circle + hovering test drone when restored
-      ctx.strokeStyle = isRestored ? '#1D4ED8' : '#475569';
+      ctx.strokeStyle = lerpColor('#475569', '#1D4ED8', restoreAlpha);
       ctx.lineWidth = 2;
       ctx.beginPath();
       ctx.ellipse(roofCenter.x, roofCenter.y, 18, 9, 0, 0, Math.PI * 2);
       ctx.stroke();
 
-      if (isRestored) {
-        const hoverY = roofCenter.y - 18 + Math.sin(this.animTime * 4) * 4;
+      if (restoreAlpha > 0.1) {
+        const hoverY = roofCenter.y - 18 + Math.sin(this.animTime * 2.8) * 3.2;
+        ctx.globalAlpha = restoreAlpha;
         ctx.fillStyle = '#0B1F3A';
         ctx.fillRect(roofCenter.x - 8, hoverY - 2, 16, 4);
-        ctx.fillStyle = '#1D4ED8';
+        ctx.fillStyle = '#38BDF8';
         ctx.fillRect(roofCenter.x - 12, hoverY - 4, 6, 2);
         ctx.fillRect(roofCenter.x + 6, hoverY - 4, 6, 2);
+        ctx.globalAlpha = 1;
       }
     } else {
-      // Clean aerospace roof stripe & status beacon
-      ctx.fillStyle = isRestored ? '#1D4ED8' : '#475569';
+      ctx.fillStyle = lerpColor('#475569', '#1D4ED8', restoreAlpha);
       ctx.beginPath();
       ctx.arc(roofCenter.x, roofCenter.y, 5, 0, Math.PI * 2);
       ctx.fill();
     }
 
-    // Corrupted static interference glyph on un-restored buildings
-    if (!isRestored) {
-      const jitter = Math.sin(this.animTime * 11 + b.col) * 3;
-      ctx.strokeStyle = 'rgba(217, 119, 6, 0.72)';
+    // Gentle fading interference pulse on corrupted buildings (smooth wave, no harsh jitter)
+    if (restoreAlpha < 0.95) {
+      const waveX = Math.sin(this.animTime * 3.4 + b.col) * 2.5;
+      ctx.strokeStyle = `rgba(217, 119, 6, ${0.65 * (1 - restoreAlpha)})`;
       ctx.lineWidth = 1.6;
       ctx.beginPath();
-      ctx.moveTo(roofCenter.x - 12 + jitter, roofCenter.y - 8);
-      ctx.lineTo(roofCenter.x + 12 + jitter, roofCenter.y - 8);
+      ctx.moveTo(roofCenter.x - 12 + waveX, roofCenter.y - 8);
+      ctx.lineTo(roofCenter.x + 12 + waveX, roofCenter.y - 8);
       ctx.stroke();
     }
 
-    // Minimal floating crisp label pill above roof
-    const labelY = roofCenter.y - (b.sectorId === 'sky_spire' ? 40 : 20);
+    // Crisp floating label pill (gently lifts 2px on hover)
+    const labelY = roofCenter.y - (b.sectorId === 'sky_spire' ? 40 : 20) - hoverAlpha * 2.5;
     const labelText = `${sector.shortLabel} • ${sector.name}`;
     ctx.font = '600 11px system-ui, -apple-system, Segoe UI, sans-serif';
     const textW = ctx.measureText(labelText).width;
@@ -728,14 +977,13 @@ export class IsoWorldRenderer {
     const pillH = 22;
 
     ctx.fillStyle = isRestored ? '#0B1F3A' : '#FFFFFF';
-    ctx.strokeStyle = isRestored ? '#1D4ED8' : '#0B1F3A';
-    ctx.lineWidth = isHighlighted ? 2 : 1.2;
+    ctx.strokeStyle = edgeColor;
+    ctx.lineWidth = 1.2 + hoverAlpha * 0.9;
     drawRoundedRect(ctx, roofCenter.x - pillW * 0.5, labelY - pillH * 0.5, pillW, pillH, 11);
     ctx.fill();
     ctx.stroke();
 
-    // Status dot inside pill
-    ctx.fillStyle = isRestored ? '#38BDF8' : '#D97706';
+    ctx.fillStyle = lerpColor('#D97706', '#38BDF8', restoreAlpha);
     ctx.beginPath();
     ctx.arc(roofCenter.x - pillW * 0.5 + 10, labelY, 3.5, 0, Math.PI * 2);
     ctx.fill();
@@ -751,22 +999,20 @@ export class IsoWorldRenderer {
     row: number,
     ox: number,
     oy: number,
-    isRestored: boolean
+    restoreAlpha: number
   ): void {
     const ctx = this.ctx;
     const pos = this.gridToIso(col + 0.15, row + 0.85);
     const x = pos.x + ox;
     const y = pos.y + oy;
-    const floatOffset = Math.sin(this.animTime * 3.5 + col) * 2.5;
+    const floatOffset = Math.sin(this.animTime * 2.4 + col * 0.7) * 2.2;
 
-    // Pedestal base
     ctx.fillStyle = '#0B1F3A';
     ctx.beginPath();
     ctx.ellipse(x, y, 6, 3, 0, 0, Math.PI * 2);
     ctx.fill();
 
-    // Floating crystalline waypoint obelisk
-    ctx.fillStyle = isRestored ? '#38BDF8' : '#D97706';
+    ctx.fillStyle = lerpColor('#D97706', '#38BDF8', restoreAlpha);
     ctx.strokeStyle = '#FFFFFF';
     ctx.lineWidth = 1;
     ctx.beginPath();
@@ -778,12 +1024,12 @@ export class IsoWorldRenderer {
     ctx.fill();
     ctx.stroke();
 
-    if (isRestored) {
-      const beam = ctx.createLinearGradient(x, y - 22, x, y - 54);
-      beam.addColorStop(0, 'rgba(56, 189, 248, 0.45)');
+    if (restoreAlpha > 0.05) {
+      const beam = ctx.createLinearGradient(x, y - 22, x, y - 56);
+      beam.addColorStop(0, `rgba(56, 189, 248, ${0.45 * restoreAlpha})`);
       beam.addColorStop(1, 'rgba(56, 189, 248, 0)');
       ctx.fillStyle = beam;
-      ctx.fillRect(x - 2, y - 54, 4, 32);
+      ctx.fillRect(x - 2, y - 56, 4, 34);
     }
   }
 
@@ -794,7 +1040,10 @@ export class IsoWorldRenderer {
       y: iso.y + oy,
       scale: 1,
       facing: this.heroFacing,
-      isMoving: this.isMoving,
+      facingBlend: this.facingBlend,
+      moveBlend: this.moveBlend,
+      walkPhase: this.walkPhase,
+      capeLagX: this.capeLagX,
       animTime: this.animTime,
       archetypeId: state.hero?.archetypeId,
       equippedGear: state.equippedGear,
@@ -807,7 +1056,7 @@ export class IsoWorldRenderer {
     const iso = this.gridToIso(this.heroX, this.heroY);
     const x = iso.x + ox;
     const y = iso.y + oy;
-    const bob = this.isMoving ? Math.abs(Math.sin(this.animTime * 11)) * 4 : Math.sin(this.animTime * 2.5) * 1.2;
+    const bob = computeHeroBob(this.animTime, this.moveBlend, this.walkPhase);
     const mods = getHeroModifiers(state);
     const arch = getArchetypeById(state.hero?.archetypeId);
 

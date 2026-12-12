@@ -1,6 +1,6 @@
 {
   "name": "ae-world",
-  "version": "0.2.0-rc.1",
+  "version": "0.2.1-rc.1",
   "description": "AE World — Offline 2.5D Isometric Aeronautical Engineering RPG aligned with CHED CMO No. 93, s. 2017 (BSAeE).",
   "private": true,
   "type": "module",

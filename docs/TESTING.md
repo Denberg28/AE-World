@@ -43,16 +43,18 @@ npm run package:portable
 
 ## 4. Recorded Verification Runs
 
-- **Version**: `v0.2.0-rc.1` (Skybound Hero Resonance, Random/ID Character Selector & Ragtag-to-Imperial Gear Forge)
+- **Version**: `v0.2.1-rc.1` (Frame-Rate-Independent Camera, Hero Inertia/Stride & Parallax Environment Smoothing)
 - **Date**: 2026-12-12 UTC
 - **Environment**: Ubuntu 24.04 Linux VM, Node.js `v22.23.5`, npm `12.2.2`, Vitest `5.1.2`, Vite `6.4.6`, TypeScript `5.9.3`
 - **Results**:
   - `npm audit`: **PASS** (`found 0 vulnerabilities`, 35 packages)
   - `npm run typecheck`: **PASS** (`tsc --noEmit`, 0 errors)
-  - `npm test`: **PASS** (5 test files, 19/19 tests passed in 1.45s — including Hero Archetype ID/random summoning, 2-piece Academy & 4-piece Imperial ascension, and backward-compatible `v0.1.0-rc.1` save hydration)
-  - `npm run build`: **PASS** (`dist/assets/index-*.js` 128.69 kB / 40.09 kB gzip; CSS 11.54 kB / 2.78 kB gzip)
-  - `npm run package:portable`: **PASS** (`AE-World-v0.2.0-rc.1-Windows-Portable.zip`, 46.3 KiB, SHA-256 `9bc0fcdc0701667f277912411eb88cf82ce08a147c9f86dd0fd290c6246ddf09`)
-  - Browser Integration QA (`http://127.0.0.1:4173/`): **PASS** (zero console/404 errors; verified Student ID auto-summon, Roll Random Hero, skybound 2.5D archipelago, Preview Full Imperial Build ★★★★★ Power 400, Wind Tunnel calibration preserving sliders, and Academy gear forge/equip; Academy build-tier threshold adjusted from 80 to 70 so 2-piece Academy builds ascend immediately, verified by regression test).
-  - Windows native `.exe` execution on physical Windows hardware: **NOT TESTED** (Linux build environment; release tier is **Test Candidate `v0.2.0-rc.1`**).
+  - `npm test`: **PASS** (6 test files, 22/22 tests passed in 2.43s — including 60Hz/120Hz frame-rate-independent damping & velocity coasting tests in `tests/motion.test.ts`)
+  - `npm run build`: **PASS** (`dist/assets/index-*.js` 134.46 kB / 42.24 kB gzip; CSS 12.45 kB / 3.01 kB gzip)
+  - `npm run package:portable`: **PASS** (`AE-World-v0.2.1-rc.1-Windows-Portable.zip`, 49.1 KiB, SHA-256 `9655ab187d4835a10b976aae923056c9aa668fea7ca7babd138becb97775a955`)
+  - Browser Integration QA (`http://127.0.0.1:4173/`): **PASS** (zero console/404 errors; verified smooth click-to-walk to ELEC-2, tarmac click ripple, WASD camera follow & parallax cloud drift, Academy Standard Build ★★ Power 73 ascension, and smooth animated showcase motes).
+  - Windows native `.exe` execution on physical Windows hardware: **NOT TESTED** (Linux build environment; release tier is **Test Candidate `v0.2.1-rc.1`**).
 
-- **Previous Baseline (`v0.1.0-rc.1`)**: Commit `963bfa0`, GitHub Actions Run #48911586612 (both portable zip and Windows Electron `.exe` passed).
+- **Previous Baselines**:
+  - `v0.2.0-rc.1`: Commit `a543d23`, GitHub Actions Run #48915068594 (portable zip + Windows Electron `.exe` passed).
+  - `v0.1.0-rc.1`: Commit `963bfa0`, GitHub Actions Run #48911586612 (portable zip + Windows Electron `.exe` passed).

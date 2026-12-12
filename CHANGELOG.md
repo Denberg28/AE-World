@@ -2,6 +2,13 @@
 
 All notable changes to **AE World** are documented in this file. This project adheres to [Semantic Versioning](https://semver.org/).
 
+## [0.2.1-rc.1] - 2026-12-12
+
+### Improved
+- **Frame-Rate-Independent Camera & Locomotion Smoothing**: Added exponential spring-damped follow camera with subtle directional look-ahead (`src/engine/motion.ts`, `src/engine/isoRenderer.ts`) and smooth hero acceleration/deceleration inertia with click-target arrival ease-out (consistent across 60 Hz, 120 Hz, and 144 Hz displays).
+- **Phase-Continuous Hero Animation**: Replaced abrupt idle/walk bob switching with raised-cosine continuous stride, alternating foot animation, smooth facing glide, subtle velocity lean, and quadratic-bezier billowing cape drag (`src/engine/heroVisuals.ts`).
+- **Fluid Skybound Environment**: Added multi-layered parallax cloud banks, curved sinusoidal sky wind-ribbons, expanding fade-out click ripples, footstep wind-motes, smooth sky/building restoration color blooms, smooth hover highlights, idle-safe `localStorage` throttling, and GPU-composited CSS modal transitions respecting `prefers-reduced-motion`.
+
 ## [0.2.0-rc.1] - 2026-12-12
 
 ### Added
