@@ -1,0 +1,9 @@
+node_modules/
+dist/
+dist-portable/
+dist-electron/
+dist-release/
+coverage/
+*.log
+.DS_Store
+Thumbs.db

@@ -1,0 +1,38 @@
+{
+  "name": "ae-world-desktop",
+  "version": "0.1.0-rc.1",
+  "private": true,
+  "description": "Windows Electron desktop packager for AE World.",
+  "main": "main.cjs",
+  "scripts": {
+    "dist:win": "electron-builder --win portable --x64"
+  },
+  "devDependencies": {
+    "electron": "^35.1.5",
+    "electron-builder": "^26.0.12"
+  },
+  "build": {
+    "appId": "com.denberg28.aeworld",
+    "productName": "AE World",
+    "directories": {
+      "app": "..",
+      "output": "../dist-electron"
+    },
+    "files": [
+      "dist/**/*",
+      "electron/main.cjs",
+      "electron/preload.cjs"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "artifactName": "AE-World-${version}-Windows-x64-Portable.${ext}"
+    }
+  }
+}

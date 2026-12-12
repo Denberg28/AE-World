@@ -1,0 +1,73 @@
+name: AE World CI
+
+on:
+  push:
+    branches: [main, 'feat/**', 'fix/**', 'release/**']
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  verify-and-package-portable:
+    name: Typecheck, Test & Portable Windows Bundle
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Gate A — TypeScript typecheck
+        run: npm run typecheck
+
+      - name: Gate B & C — Unit, integration & regression tests
+        run: npm test
+
+      - name: Gate A — Build web/Electron renderer bundle
+        run: npm run build
+
+      - name: Gate F — Package offline Windows portable bundle
+        run: npm run package:portable
+
+      - name: Upload Windows Portable Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: AE-World-Windows-Portable
+          path: |
+            dist-release/*.zip
+            dist-release/*.sha256
+
+  build-windows-electron:
+    name: Build Windows Desktop Executable (Electron)
+    runs-on: windows-latest
+    needs: verify-and-package-portable
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install root dependencies
+        run: npm ci
+
+      - name: Build renderer and Windows portable executable
+        run: npm run build && npm --prefix electron install && npm --prefix electron run dist:win
+
+      - name: Upload Windows Electron Executable
+        uses: actions/upload-artifact@v4
+        with:
+          name: AE-World-Windows-Electron-x64
+          path: dist-electron/*.exe
