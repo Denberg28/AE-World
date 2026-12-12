@@ -8,8 +8,9 @@ In *Aethelgard Airspace*, a planetary anomaly called **The Static Drift** corrup
 
 ## Core Features
 
-- **Character Creation with Student ID Number**: Register your Cadet Callsign, validated Student ID (e.g., `AE-2026-0042`), BSAeE specialization track, year level, and white/dark-blue flight suit trim.
-- **2.5D Isometric Overworld**: Smooth HTML5 Canvas isometric campus with depth-sorted 3D buildings, `WASD`/Arrow + click-to-move traversal, animated Hero & optional orbiting Scout UAV companion, and live world purification (`0% -> 100%`).
+- **Skybound Hero Resonance & Random Student-ID Selector**: Register with your validated Student ID (e.g., `AE-2026-0042`) to deterministically summon one of 6 Genshin-inspired BSAeE Hero Archetypes (*Zephyr Slipstream Walker*, *Volt Avionics Savant*, *Aegis Spar Warden*, *Nova Thruster Vanguard*, *Aether Swarm Tactician*, *Celestia Sky Architect*), or click **Roll Random Hero** with live animated portrait preview.
+- **Aero-Forge Gear Customization (Ragtag Beginner → Imperial Build)**: Customize 4 gear slots (*Flight Rig / Wings*, *Headgear / Visor*, *Flight Attire / Coat*, *Engineering Relic*) across 16 pieces from **Tier I Ragtag Scrapyard** to **Tier IV Imperial Sky Sovereign** — transforming your 2.5D hero live with flowing capes, glowing halos, seraph wings, orbiting relics, and stat bonuses, plus an instant **Preview Full Imperial Build** showcase.
+- **Skybound 2.5D Isometric Overworld**: Floating archipelago campus above drifting cloud banks with glowing resonance waypoint pylons, depth-sorted 3D hubs, `WASD`/Arrow + click-to-move traversal, optional orbiting Scout UAV companion, Game Master Chronicles, and live world purification (`0% -> 100%`).
 - **CHED CMO No. 93, s. 2017 Questlines (18 Quests)**:
   - **6 Main Quests** (hands-on interactive engineering labs that visually purify each hub)
   - **6 Subquests** (applied CHED CMO engineering problems with formula hints & explanations)
@@ -17,14 +18,14 @@ In *Aethelgard Airspace*, a planetary anomaly called **The Static Drift** corrup
 - **AeroCoins & Perks Hangar**: Unlock 6 functional engineering perks (*Jet-Assisted Stride*, *Telemetry HUD Scanner*, *Rapid Prototyping Kit*, *Wind-Tunnel CFD Module*, *Autonomous Scout UAV*, *Chief Aero Engineer Clearance*).
 - **Freeware Ecosystem Companion**:
   - Offline interactive workbenches plus ready-to-download starter templates for **OpenFOAM**, **Arduino IDE**, **Betaflight**, **ArduPilot**, **FreeCAD**, and a guided lab companion for **Breadboard Simulator** (`https://breadboardsimulator.com/`).
-- **100% Local Offline Storage**: Automatically persists locally (`localStorage` + Electron `%APPDATA%/AE-World/saves/save.json`) with JSON backup export/import and automatic corruption recovery.
+- **100% Local Offline Storage**: Automatically persists locally (`localStorage` + Electron `%APPDATA%/AE-World/saves/save.json`) with JSON backup export/import, backward-compatible hydration, and automatic corruption recovery.
 - **Minimalistic White & Dark Blue UI**: High-contrast aerospace blueprint styling optimized for Windows laptops (`1280x720` and up).
 
 ---
 
 ## Quick Start on Windows (Offline Portable — Zero Install)
 
-1. Download and extract `AE-World-v0.1.0-rc.1-Windows-Portable.zip`.
+1. Download and extract `AE-World-v0.2.0-rc.1-Windows-Portable.zip`.
 2. Double-click **`Launch-AE-World.bat`** (launches in a clean app window via Microsoft Edge) or open **`AE-World.html`** directly in Edge/Chrome.
 3. No internet connection or administrator privileges are required.
 

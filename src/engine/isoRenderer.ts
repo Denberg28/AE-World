@@ -1,3 +1,4 @@
+import { getArchetypeById } from '../data/charactersAndGear';
 import { getSectorById } from '../data/curriculum';
 import {
   MAP_SIZE,
@@ -11,6 +12,7 @@ import {
   isWalkable,
   type BuildingFootprint,
 } from '../data/worldMap';
+import { drawAeroHero } from './heroVisuals';
 import { getHeroModifiers, getWorldRestorationPercent } from './state';
 import type { GameState, SectorId } from '../types/game';
 
@@ -360,16 +362,29 @@ export class IsoWorldRenderer {
     const mods = getHeroModifiers(state);
     const { ox, oy } = this.getCameraOffset();
 
-    // 1. Background sky backdrop shifts from corrupted deep slate-navy to bright blueprint sky-white
+    // 1. Background sky backdrop shifts from corrupted deep slate-navy to bright skybound Celestia blueprint
     const bgGrad = ctx.createLinearGradient(0, 0, 0, this.height);
-    bgGrad.addColorStop(0, lerpColor('#0B1F3A', '#13315C', restoration));
-    bgGrad.addColorStop(0.55, lerpColor('#172B47', '#DCE8F7', restoration));
-    bgGrad.addColorStop(1, lerpColor('#243B59', '#F4F8FD', restoration));
+    bgGrad.addColorStop(0, lerpColor('#08172E', '#0F294A', restoration));
+    bgGrad.addColorStop(0.5, lerpColor('#132948', '#CFE3FA', restoration));
+    bgGrad.addColorStop(1, lerpColor('#1E3A5F', '#F4F8FD', restoration));
     ctx.fillStyle = bgGrad;
     ctx.fillRect(0, 0, this.width, this.height);
 
-    // Subtle blueprint coordinate grid lines in sky
-    ctx.strokeStyle = restoration > 0.5 ? 'rgba(11, 31, 58, 0.06)' : 'rgba(255, 255, 255, 0.05)';
+    // Drifting sky-sea cloud banks beneath the floating archipelago
+    for (let i = 0; i < 6; i += 1) {
+      const cx = ((this.animTime * (8 + i * 2) + i * 240) % (this.width + 260)) - 130;
+      const cy = 70 + (i % 3) * (this.height * 0.34);
+      ctx.fillStyle =
+        restoration > 0.4
+          ? `rgba(255, 255, 255, ${0.24 + (i % 2) * 0.12})`
+          : `rgba(148, 179, 214, ${0.1 + (i % 2) * 0.06})`;
+      ctx.beginPath();
+      ctx.ellipse(cx, cy, 110 + (i % 3) * 30, 26 + (i % 2) * 10, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Subtle celestial blueprint grid lines in sky
+    ctx.strokeStyle = restoration > 0.5 ? 'rgba(11, 31, 58, 0.05)' : 'rgba(255, 255, 255, 0.05)';
     ctx.lineWidth = 1;
     for (let x = 0; x < this.width; x += 64) {
       ctx.beginPath();
@@ -378,6 +393,30 @@ export class IsoWorldRenderer {
       ctx.stroke();
     }
 
+    // Floating sky-island architectural underside rim
+    const cLeft = this.gridToIso(0, MAP_SIZE);
+    const cBottom = this.gridToIso(MAP_SIZE, MAP_SIZE);
+    const cRight = this.gridToIso(MAP_SIZE, 0);
+    const rimDepth = 26;
+
+    ctx.fillStyle = '#08172E';
+    ctx.beginPath();
+    ctx.moveTo(cLeft.x + ox, cLeft.y + oy);
+    ctx.lineTo(cBottom.x + ox, cBottom.y + oy);
+    ctx.lineTo(cBottom.x + ox, cBottom.y + oy + rimDepth);
+    ctx.lineTo(cLeft.x + ox, cLeft.y + oy + rimDepth * 0.7);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.fillStyle = '#13315C';
+    ctx.beginPath();
+    ctx.moveTo(cBottom.x + ox, cBottom.y + oy);
+    ctx.lineTo(cRight.x + ox, cRight.y + oy);
+    ctx.lineTo(cRight.x + ox, cRight.y + oy + rimDepth * 0.7);
+    ctx.lineTo(cBottom.x + ox, cBottom.y + oy + rimDepth);
+    ctx.closePath();
+    ctx.fill();
+
     // 2. Ground tiles (back-to-front painter's order)
     for (let row = 0; row < MAP_SIZE; row += 1) {
       for (let col = 0; col < MAP_SIZE; col += 1) {
@@ -385,18 +424,18 @@ export class IsoWorldRenderer {
       }
     }
 
-    // Click target reticle
+    // Click target reticle (cerulean Genshin-style waypoint ring)
     if (this.clickTarget) {
       const p = this.gridToIso(this.clickTarget.x, this.clickTarget.y);
       const pulse = 6 + Math.sin(this.animTime * 7) * 2.5;
-      ctx.strokeStyle = '#1D4ED8';
+      ctx.strokeStyle = '#38BDF8';
       ctx.lineWidth = 2;
       ctx.beginPath();
       ctx.ellipse(p.x + ox, p.y + oy, pulse * 1.4, pulse * 0.7, 0, 0, Math.PI * 2);
       ctx.stroke();
     }
 
-    // 3. Depth-sorted entities: 6 Buildings + Hero
+    // 3. Depth-sorted entities: 6 Buildings + Waypoint Pylons + Hero
     type Drawable = { depth: number; draw: () => void };
     const drawables: Drawable[] = [];
 
@@ -411,6 +450,12 @@ export class IsoWorldRenderer {
             restoredSet.has(b.sectorId),
             this.hoveredSector === b.sectorId || this.lastNearSector === b.sectorId
           ),
+      });
+
+      // Glowing Resonance Waypoint crystal beside each sector pad
+      drawables.push({
+        depth: b.padTile.col + b.padTile.row + 0.05,
+        draw: () => this.drawWaypointPylon(b.padTile.col, b.padTile.row, ox, oy, restoredSet.has(b.sectorId)),
       });
     }
 
@@ -427,17 +472,17 @@ export class IsoWorldRenderer {
     // Draw hero callsign pill on top so adjacent building labels never occlude it
     this.drawHeroBadgeOverlay(ox, oy, state);
 
-    // 4. Atmospheric particles (static corruption ash -> clean white laminar streamlines)
+    // 4. Atmospheric wind-streams & sky-motes
     for (const p of this.particles) {
-      if (restoration < 0.85) {
-        ctx.fillStyle = `rgba(180, 198, 224, ${p.alpha * (1 - restoration * 0.6)})`;
-        ctx.fillRect(p.x, p.y, p.size * 3, 1.5);
+      if (restoration < 0.65) {
+        ctx.fillStyle = `rgba(191, 219, 254, ${p.alpha * 0.8})`;
+        ctx.fillRect(p.x, p.y, p.size * 3.5, 1.5);
       } else {
-        ctx.strokeStyle = `rgba(29, 78, 216, ${p.alpha * 0.45})`;
-        ctx.lineWidth = 1.2;
+        ctx.strokeStyle = `rgba(56, 189, 248, ${p.alpha * 0.65})`;
+        ctx.lineWidth = 1.4;
         ctx.beginPath();
         ctx.moveTo(p.x, p.y);
-        ctx.lineTo(p.x + 18, p.y - 2);
+        ctx.quadraticCurveTo(p.x + 12, p.y - 4, p.x + 26, p.y - 1);
         ctx.stroke();
       }
     }
@@ -701,75 +746,60 @@ export class IsoWorldRenderer {
     ctx.fillText(labelText, roofCenter.x - pillW * 0.5 + 18, labelY + 0.5);
   }
 
-  private drawHero(ox: number, oy: number, state: GameState, hasScoutUav: boolean): void {
+  private drawWaypointPylon(
+    col: number,
+    row: number,
+    ox: number,
+    oy: number,
+    isRestored: boolean
+  ): void {
     const ctx = this.ctx;
-    const iso = this.gridToIso(this.heroX, this.heroY);
-    const x = iso.x + ox;
-    const y = iso.y + oy;
-    const bob = this.isMoving ? Math.abs(Math.sin(this.animTime * 11)) * 4 : Math.sin(this.animTime * 2.5) * 1.2;
+    const pos = this.gridToIso(col + 0.15, row + 0.85);
+    const x = pos.x + ox;
+    const y = pos.y + oy;
+    const floatOffset = Math.sin(this.animTime * 3.5 + col) * 2.5;
 
-    const trim = state.hero?.suitTrim ?? 'navy_white';
-    const suitPrimary = trim === 'cobalt_steel' ? '#1D4ED8' : '#0B1F3A';
-    const suitAccent = trim === 'sky_gold' ? '#F59E0B' : '#FFFFFF';
-
-    // Ground shadow
-    ctx.fillStyle = 'rgba(11, 31, 58, 0.28)';
-    ctx.beginPath();
-    ctx.ellipse(x, y + 2, 11, 5.5, 0, 0, Math.PI * 2);
-    ctx.fill();
-
-    // Boots / legs
+    // Pedestal base
     ctx.fillStyle = '#0B1F3A';
-    ctx.fillRect(x - 5, y - 9 - bob * 0.3, 4, 9);
-    ctx.fillRect(x + 1, y - 9 - bob * 0.3, 4, 9);
-
-    // Engineering flight jacket torso
-    ctx.fillStyle = suitPrimary;
-    drawRoundedRect(ctx, x - 8, y - 25 - bob, 16, 17, 5);
+    ctx.beginPath();
+    ctx.ellipse(x, y, 6, 3, 0, 0, Math.PI * 2);
     ctx.fill();
 
-    // Crisp white/gold chest stripe
-    ctx.fillStyle = suitAccent;
-    ctx.fillRect(x - 6, y - 19 - bob, 12, 3);
-
-    // Helmet / Head with aerospace dark-blue visor
-    ctx.fillStyle = '#FFFFFF';
-    ctx.strokeStyle = '#0B1F3A';
-    ctx.lineWidth = 1.5;
+    // Floating crystalline waypoint obelisk
+    ctx.fillStyle = isRestored ? '#38BDF8' : '#D97706';
+    ctx.strokeStyle = '#FFFFFF';
+    ctx.lineWidth = 1;
     ctx.beginPath();
-    ctx.arc(x, y - 31 - bob, 7.5, 0, Math.PI * 2);
+    ctx.moveTo(x, y - 22 + floatOffset);
+    ctx.lineTo(x + 4.5, y - 13 + floatOffset);
+    ctx.lineTo(x, y - 6 + floatOffset);
+    ctx.lineTo(x - 4.5, y - 13 + floatOffset);
+    ctx.closePath();
     ctx.fill();
     ctx.stroke();
 
-    // Visor
-    ctx.fillStyle = '#1D4ED8';
-    drawRoundedRect(ctx, x + (this.heroFacing === 1 ? -2 : -5), y - 34 - bob, 7, 4.5, 2);
-    ctx.fill();
-
-    // Optional Autonomous Scout UAV Companion Perk
-    if (hasScoutUav) {
-      const orbitAngle = this.animTime * 2.1;
-      const ux = x + Math.cos(orbitAngle) * 30;
-      const uy = y - 34 + Math.sin(orbitAngle) * 11;
-
-      ctx.strokeStyle = 'rgba(29, 78, 216, 0.32)';
-      ctx.lineWidth = 1;
-      ctx.setLineDash([3, 3]);
-      ctx.beginPath();
-      ctx.moveTo(x, y - 22 - bob);
-      ctx.lineTo(ux, uy);
-      ctx.stroke();
-      ctx.setLineDash([]);
-
-      ctx.fillStyle = '#0B1F3A';
-      drawRoundedRect(ctx, ux - 7, uy - 2.5, 14, 5, 2.5);
-      ctx.fill();
-      ctx.fillStyle = '#38BDF8';
-      ctx.beginPath();
-      ctx.arc(ux - 8, uy - 3, 3.2, 0, Math.PI * 2);
-      ctx.arc(ux + 8, uy - 3, 3.2, 0, Math.PI * 2);
-      ctx.fill();
+    if (isRestored) {
+      const beam = ctx.createLinearGradient(x, y - 22, x, y - 54);
+      beam.addColorStop(0, 'rgba(56, 189, 248, 0.45)');
+      beam.addColorStop(1, 'rgba(56, 189, 248, 0)');
+      ctx.fillStyle = beam;
+      ctx.fillRect(x - 2, y - 54, 4, 32);
     }
+  }
+
+  private drawHero(ox: number, oy: number, state: GameState, hasScoutUav: boolean): void {
+    const iso = this.gridToIso(this.heroX, this.heroY);
+    drawAeroHero(this.ctx, {
+      x: iso.x + ox,
+      y: iso.y + oy,
+      scale: 1,
+      facing: this.heroFacing,
+      isMoving: this.isMoving,
+      animTime: this.animTime,
+      archetypeId: state.hero?.archetypeId,
+      equippedGear: state.equippedGear,
+      hasScoutUav,
+    });
   }
 
   private drawHeroBadgeOverlay(ox: number, oy: number, state: GameState): void {
@@ -778,20 +808,23 @@ export class IsoWorldRenderer {
     const x = iso.x + ox;
     const y = iso.y + oy;
     const bob = this.isMoving ? Math.abs(Math.sin(this.animTime * 11)) * 4 : Math.sin(this.animTime * 2.5) * 1.2;
+    const mods = getHeroModifiers(state);
+    const arch = getArchetypeById(state.hero?.archetypeId);
 
-    const badge = state.hero ? `${state.hero.name} (${state.hero.studentId})` : 'AE Cadet';
+    const stars = '★'.repeat(mods.buildStars);
+    const badge = state.hero ? `${stars} ${state.hero.name} (${state.hero.studentId})` : 'AE Cadet';
     ctx.font = '600 10.5px system-ui, -apple-system, Segoe UI, sans-serif';
-    const bw = ctx.measureText(badge).width + 14;
+    const bw = ctx.measureText(badge).width + 16;
     ctx.fillStyle = 'rgba(11, 31, 58, 0.94)';
-    ctx.strokeStyle = '#FFFFFF';
-    ctx.lineWidth = 1;
-    drawRoundedRect(ctx, x - bw * 0.5, y - 55 - bob, bw, 17, 8);
+    ctx.strokeStyle = mods.buildStars >= 5 ? '#F59E0B' : arch.accentColor;
+    ctx.lineWidth = 1.2;
+    drawRoundedRect(ctx, x - bw * 0.5, y - 62 - bob, bw, 18, 9);
     ctx.fill();
     ctx.stroke();
     ctx.fillStyle = '#FFFFFF';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText(badge, x, y - 46.5 - bob);
+    ctx.fillText(badge, x, y - 53 - bob);
   }
 
   private drawCanvasHudHints(restoration: number): void {

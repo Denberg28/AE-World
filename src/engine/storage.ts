@@ -1,7 +1,17 @@
+import {
+  DEFAULT_EQUIPPED_GEAR,
+  GEAR_CATALOG,
+  HERO_ARCHETYPES,
+  STARTER_GEAR_IDS,
+  getGearById,
+  selectArchetypeForStudentId,
+} from '../data/charactersAndGear';
 import { PERKS, QUESTS, SECTORS } from '../data/curriculum';
 import {
   SAVE_SCHEMA_VERSION,
+  type EquippedGear,
   type GameState,
+  type HeroArchetypeId,
   type SectorId,
   type SpecializationTrack,
   type SuitTrim,
@@ -9,7 +19,7 @@ import {
 } from '../types/game';
 import { STUDENT_ID_REGEX } from './state';
 
-/* Storage — Offline persistence & recovery
+/* Storage — Offline persistence & backward-compatible v1 hydration
    Uses Electron %APPDATA% IPC when available and falls back to localStorage automatically. */
 export const STORAGE_KEY = 'ae_world_save_v1';
 export const CORRUPT_BACKUP_KEY = 'ae_world_corrupt_backup';
@@ -21,6 +31,8 @@ const VALID_TRACKS = new Set<SpecializationTrack>([
   'propulsion',
 ]);
 const VALID_TRIMS = new Set<SuitTrim>(['navy_white', 'cobalt_steel', 'sky_gold']);
+const VALID_ARCHETYPES = new Set<HeroArchetypeId>(HERO_ARCHETYPES.map((a) => a.id));
+const VALID_GEAR_IDS = new Set<string>(GEAR_CATALOG.map((g) => g.id));
 const VALID_SECTORS = new Set<SectorId>(SECTORS.map((s) => s.id));
 const VALID_QUESTS = new Set<string>(QUESTS.map((q) => q.id));
 const VALID_PERKS = new Set<string>(PERKS.map((p) => p.id));
@@ -83,12 +95,19 @@ export function validateSaveData(
         ? (h.suitTrim as SuitTrim)
         : 'navy_white';
 
+    const cleanStudentId = h.studentId.toUpperCase();
+    const archetypeId =
+      typeof h.archetypeId === 'string' && VALID_ARCHETYPES.has(h.archetypeId as HeroArchetypeId)
+        ? (h.archetypeId as HeroArchetypeId)
+        : selectArchetypeForStudentId(cleanStudentId).id;
+
     validatedHero = {
       name: h.name.trim(),
-      studentId: h.studentId.toUpperCase(),
+      studentId: cleanStudentId,
       track: h.track as SpecializationTrack,
       yearLevel: Number(h.yearLevel) as 1 | 2 | 3 | 4,
       suitTrim,
+      archetypeId,
       createdAt: typeof h.createdAt === 'string' ? h.createdAt : new Date().toISOString(),
     };
   }
@@ -97,6 +116,33 @@ export function validateSaveData(
   const unlockedPerkIds = filterValidArray(obj.unlockedPerkIds, VALID_PERKS);
   const restoredSectorIds = filterValidArray(obj.restoredSectorIds, VALID_SECTORS);
   const exportedTools = filterValidArray(obj.exportedTools, VALID_EXPORTS);
+
+  // Hydrate Ragtag starter gear for older v0.1.0 saves lacking ownedGearIds/equippedGear
+  const ownedGearSet = new Set<string>([
+    ...STARTER_GEAR_IDS,
+    ...filterValidArray(obj.ownedGearIds, VALID_GEAR_IDS),
+  ]);
+  const ownedGearIds = Array.from(ownedGearSet);
+
+  const rawEquipped = (obj.equippedGear ?? {}) as Record<string, unknown>;
+  const pickEquipped = (slot: keyof EquippedGear): string => {
+    const candidate = rawEquipped[slot];
+    if (
+      typeof candidate === 'string' &&
+      ownedGearSet.has(candidate) &&
+      getGearById(candidate)?.slot === slot
+    ) {
+      return candidate;
+    }
+    return DEFAULT_EQUIPPED_GEAR[slot];
+  };
+
+  const equippedGear: EquippedGear = {
+    wings: pickEquipped('wings'),
+    headgear: pickEquipped('headgear'),
+    attire: pickEquipped('attire'),
+    relic: pickEquipped('relic'),
+  };
 
   const rawPos = (obj.heroPos ?? {}) as Record<string, unknown>;
   const x = typeof rawPos.x === 'number' && Number.isFinite(rawPos.x) ? clampCoord(rawPos.x) : 7.5;
@@ -111,6 +157,8 @@ export function validateSaveData(
       xp: Math.floor(obj.xp),
       completedQuestIds,
       unlockedPerkIds,
+      ownedGearIds,
+      equippedGear,
       restoredSectorIds,
       exportedTools,
       heroPos: { x, y },

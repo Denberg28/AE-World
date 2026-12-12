@@ -1,11 +1,22 @@
+import {
+  DEFAULT_EQUIPPED_GEAR,
+  SECTOR_CHRONICLES,
+  getArchetypeById,
+  rollRandomArchetype,
+  selectArchetypeForStudentId,
+} from '../data/charactersAndGear';
 import { SECTORS, getSectorById } from '../data/curriculum';
+import { drawHeroShowcaseStage } from '../engine/heroVisuals';
 import { IsoWorldRenderer } from '../engine/isoRenderer';
 import {
   completeQuest,
   createInitialGameState,
+  equipGear,
   getCurriculumSummary,
+  getHeroModifiers,
   getHeroRank,
   getWorldRestorationPercent,
+  purchaseGear,
   purchasePerk,
   recordToolExport,
   registerHero,
@@ -20,6 +31,7 @@ import {
 import { generateToolTemplate } from '../engine/toolExporters';
 import type {
   GameState,
+  HeroArchetypeId,
   SectorId,
   SpecializationTrack,
   SuitTrim,
@@ -27,6 +39,7 @@ import type {
 } from '../types/game';
 import { renderSectorModalBody } from './labViews';
 import {
+  renderGearForgePanel,
   renderPerksPanel,
   renderQuestsPanel,
   renderSavePanel,
@@ -37,17 +50,20 @@ type ActiveModal =
   | null
   | { type: 'sector'; sectorId: SectorId; tab: 'main' | 'sub' | 'mini' }
   | { type: 'quests' }
+  | { type: 'gear' }
   | { type: 'perks' }
   | { type: 'tools' }
   | { type: 'save' };
 
 /* UI — Application Shell & Lifecycle Controller
-   Coordinates Cadet Registration, 2.5D Overworld HUD, Modal Routing, Offline Persistence, and Downloads. */
+   Coordinates Random/ID Hero Summoning, 2.5D Overworld HUD, Gear Forge, Modals, and Offline Persistence. */
 export class AEWorldApp {
   private root: HTMLElement;
   private state: GameState = createInitialGameState();
   private renderer: IsoWorldRenderer | null = null;
   private activeModal: ActiveModal = null;
+  private modalCleanup: (() => void) | null = null;
+  private onboardingRafId = 0;
   private nearSectorId: SectorId | null = null;
   private toastTimer: number | null = null;
   private corruptionNotice: string | null = null;
@@ -80,7 +96,15 @@ export class AEWorldApp {
     void saveGameState(this.state);
   }
 
+  private stopOnboardingAnim(): void {
+    if (this.onboardingRafId) {
+      cancelAnimationFrame(this.onboardingRafId);
+      this.onboardingRafId = 0;
+    }
+  }
+
   private renderRoot(): void {
+    this.stopOnboardingAnim();
     this.renderer?.destroy();
     this.renderer = null;
 
@@ -92,24 +116,62 @@ export class AEWorldApp {
     this.renderGameWorkspace();
   }
 
-  /* UI — Character Creation with Student ID Number */
+  /* UI — Character Creation with Student ID + Random / ID-Seeded Hero Selector */
   private renderOnboarding(): void {
     this.root.innerHTML = '';
     const screen = document.createElement('div');
     screen.className = 'ae-onboarding';
 
     const card = document.createElement('div');
-    card.className = 'ae-onboarding-card';
+    card.className = 'ae-onboarding-card ae-onboarding-card-wide';
     card.innerHTML = `
       <div class="ae-onboarding-hero">
-        <h1>AE World — Aeronautical Engineering Recovery Corps</h1>
+        <h1>AE World — Skybound Aeronautical Engineering RPG</h1>
         <p>
-          Aethelgard's skies are fractured by the Static Drift. Register your BSAeE Cadet ID,
-          restore six CHED CMO No. 93 engineering hubs by doing real engineering labs, earn AeroCoins & perks, and reclaim flight.
+          Aethelgard's skies await a new Aero-Traveler. Enter your Student ID to summon your Hero Resonance
+          (or roll a random character), begin with Ragtag Scrapyard gear, restore six CHED CMO No. 93 hubs, and ascend to an Imperial Sky Sovereign build.
         </p>
       </div>
     `;
 
+    const split = document.createElement('div');
+    split.className = 'ae-onboarding-split';
+
+    // Left: Live Hero Resonance Summon Stage
+    let selectedArchetypeId: HeroArchetypeId = rollRandomArchetype().id;
+
+    const summonPane = document.createElement('div');
+    summonPane.className = 'ae-summon-pane';
+
+    const stageCanvas = document.createElement('canvas');
+    stageCanvas.className = 'ae-hero-stage';
+    stageCanvas.width = 280;
+    stageCanvas.height = 220;
+
+    const summonCard = document.createElement('div');
+    summonCard.className = 'ae-summon-card';
+
+    const rollRow = document.createElement('div');
+    rollRow.style.display = 'flex';
+    rollRow.style.gap = '6px';
+
+    const rollRandomBtn = document.createElement('button');
+    rollRandomBtn.type = 'button';
+    rollRandomBtn.id = 'ae-roll-random-hero';
+    rollRandomBtn.className = 'ae-btn ae-btn-primary';
+    rollRandomBtn.style.flex = '1';
+    rollRandomBtn.textContent = 'Roll Random Hero';
+
+    const syncIdBtn = document.createElement('button');
+    syncIdBtn.type = 'button';
+    syncIdBtn.id = 'ae-summon-by-id';
+    syncIdBtn.className = 'ae-btn';
+    syncIdBtn.textContent = 'Match ID';
+
+    rollRow.append(rollRandomBtn, syncIdBtn);
+    summonPane.append(stageCanvas, summonCard, rollRow);
+
+    // Right: Cadet Registration Form
     const form = document.createElement('form');
     form.className = 'ae-form-grid';
 
@@ -126,13 +188,13 @@ export class AEWorldApp {
       <div class="ae-field">
         <label for="ae-cadet-name">Cadet Name / Callsign</label>
         <input id="ae-cadet-name" name="name" type="text" required maxlength="32" placeholder="e.g., Engr. SkyWalker" autocomplete="off" />
-        <span class="ae-field-hint">2-32 characters displayed on your 2.5D hero badge.</span>
+        <span class="ae-field-hint">2-32 characters shown on your 2.5D Aero-Traveler badge.</span>
       </div>
 
       <div class="ae-field">
         <label for="ae-student-id">Student ID Number</label>
         <input id="ae-student-id" name="studentId" type="text" required maxlength="24" placeholder="e.g., AE-2026-0042" autocomplete="off" />
-        <span class="ae-field-hint">4-24 letters/numbers/hyphens. Stored offline only.</span>
+        <span class="ae-field-hint">4-24 letters/numbers/hyphens. Auto-resonates a hero on new ID!</span>
       </div>
 
       <div class="ae-field">
@@ -156,11 +218,9 @@ export class AEWorldApp {
       </div>
 
       <div class="ae-field ae-field-full">
-        <label for="ae-trim">Flight Suit Trim (White & Dark Blue Livery)</label>
-        <select id="ae-trim" name="suitTrim">
-          <option value="navy_white">Aerospace Navy & Crisp White (Standard)</option>
-          <option value="cobalt_steel">Cobalt Telemetry Blue & Steel</option>
-        </select>
+        <div class="ae-alert ae-alert-info">
+          <strong>Starting Loadout (Tier I Ragtag):</strong> Patched Canvas Glider Pack, Cracked Scrapyard Goggles, Patchwork Hangar Jumpsuit, and Bent Slide Rule. Complete quests to earn AeroCoins and forge your <strong>Imperial Sky Sovereign</strong> build!
+        </div>
       </div>
       `
     );
@@ -198,10 +258,59 @@ export class AEWorldApp {
     submitBtn.type = 'submit';
     submitBtn.className = 'ae-btn ae-btn-primary';
     submitBtn.style.padding = '10px 20px';
-    submitBtn.textContent = 'Commission Cadet & Enter AE World';
+    submitBtn.textContent = 'Commission Hero & Enter AE World';
 
     actions.append(importBtn, importInput, submitBtn);
     form.appendChild(actions);
+
+    const trackSelect = form.querySelector<HTMLSelectElement>('#ae-track');
+    const studentIdInput = form.querySelector<HTMLInputElement>('#ae-student-id');
+
+    const updateSummonCard = (flash = false) => {
+      const arch = getArchetypeById(selectedArchetypeId);
+      const stars = '★'.repeat(arch.starRating);
+      summonCard.innerHTML = `
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
+          <strong style="font-size:0.9rem;color:#0B1F3A">${escapeHtml(arch.title)}</strong>
+          <span style="color:#D97706;font-size:0.82rem;font-weight:700">${stars}</span>
+        </div>
+        <div style="font-size:0.74rem;font-weight:700;color:#1D4ED8">${escapeHtml(arch.resonanceElement)}</div>
+        <div style="font-size:0.74rem;font-style:italic;color:#0B1F3A">"${escapeHtml(arch.motto)}"</div>
+        <div style="font-size:0.72rem;color:#4B617D;line-height:1.35">${escapeHtml(arch.lore)}</div>
+      `;
+      if (trackSelect) {
+        trackSelect.value = arch.recommendedTrack;
+      }
+      if (flash) {
+        summonCard.classList.remove('is-flash');
+        void summonCard.offsetWidth;
+        summonCard.classList.add('is-flash');
+      }
+    };
+
+    rollRandomBtn.addEventListener('click', () => {
+      selectedArchetypeId = rollRandomArchetype(selectedArchetypeId).id;
+      updateSummonCard(true);
+    });
+
+    syncIdBtn.addEventListener('click', () => {
+      const val = studentIdInput?.value.trim() ?? '';
+      selectedArchetypeId = val
+        ? selectArchetypeForStudentId(val).id
+        : rollRandomArchetype(selectedArchetypeId).id;
+      updateSummonCard(true);
+    });
+
+    // Auto-summon signature hero resonance when student enters a new valid Student ID
+    studentIdInput?.addEventListener('input', () => {
+      const val = studentIdInput.value.trim();
+      if (val.length >= 4) {
+        selectedArchetypeId = selectArchetypeForStudentId(val).id;
+        updateSummonCard(true);
+      }
+    });
+
+    updateSummonCard(false);
 
     form.addEventListener('submit', (e) => {
       e.preventDefault();
@@ -211,7 +320,8 @@ export class AEWorldApp {
         studentId: String(fd.get('studentId') ?? ''),
         track: String(fd.get('track') ?? 'aerodynamics') as SpecializationTrack,
         yearLevel: Number(fd.get('yearLevel') ?? 1) as 1 | 2 | 3 | 4,
-        suitTrim: String(fd.get('suitTrim') ?? 'navy_white') as SuitTrim,
+        suitTrim: 'navy_white' as SuitTrim,
+        archetypeId: selectedArchetypeId,
       });
 
       if (!res.outcome.ok) {
@@ -227,9 +337,22 @@ export class AEWorldApp {
       this.showToast(res.outcome.message);
     });
 
-    card.appendChild(form);
+    split.append(summonPane, form);
+    card.appendChild(split);
     screen.appendChild(card);
     this.root.appendChild(screen);
+
+    const startTime = performance.now();
+    const tickStage = (now: number) => {
+      drawHeroShowcaseStage(
+        stageCanvas,
+        selectedArchetypeId,
+        DEFAULT_EQUIPPED_GEAR,
+        (now - startTime) / 1000
+      );
+      this.onboardingRafId = requestAnimationFrame(tickStage);
+    };
+    this.onboardingRafId = requestAnimationFrame(tickStage);
   }
 
   /* UI — Active 2.5D RPG Workspace */
@@ -279,6 +402,7 @@ export class AEWorldApp {
       onNearSectorChange: (sectorId) => {
         this.nearSectorId = sectorId;
         this.refreshInteractBanner();
+        this.refreshChronicleBox();
       },
       onInteractSector: (sectorId) => {
         this.openModal({ type: 'sector', sectorId, tab: 'main' });
@@ -294,7 +418,9 @@ export class AEWorldApp {
     if (!hud || !sidebar || !this.state.hero) return;
 
     const hero = this.state.hero;
+    const arch = getArchetypeById(hero.archetypeId);
     const rank = getHeroRank(this.state.xp);
+    const mods = getHeroModifiers(this.state);
     const restoration = getWorldRestorationPercent(this.state);
     const summary = getCurriculumSummary(this.state);
 
@@ -303,18 +429,19 @@ export class AEWorldApp {
         <div class="ae-logo-mark">AE</div>
         <div class="ae-cadet-meta">
           <div class="ae-cadet-title">${escapeHtml(hero.name)} • ${escapeHtml(rank.title)}</div>
-          <div class="ae-cadet-sub">ID ${escapeHtml(hero.studentId)} • BSAeE Y${hero.yearLevel}</div>
+          <div class="ae-cadet-sub">ID ${escapeHtml(hero.studentId)} • ${escapeHtml(arch.title)}</div>
         </div>
       </div>
 
       <div class="ae-hud-stats">
-        <div class="ae-stat-pill">Sky Restored: <strong>${restoration}%</strong></div>
-        <div class="ae-stat-pill">AeroCoins: <strong>${this.state.coins}</strong></div>
-        <div class="ae-stat-pill">XP: <strong>${this.state.xp}</strong></div>
+        <div class="ae-stat-pill">Sky: <strong>${restoration}%</strong></div>
+        <div class="ae-stat-pill">Coins: <strong>${this.state.coins}</strong></div>
+        <div class="ae-stat-pill">Power: <strong>${mods.gearPower}</strong></div>
       </div>
 
       <nav class="ae-hud-nav" aria-label="Game Panels">
         <button type="button" class="ae-btn ae-btn-nav ${this.activeModal?.type === 'quests' ? 'is-active' : ''}" data-nav="quests">Quests (${summary.completedCount}/${summary.totalQuests})</button>
+        <button type="button" class="ae-btn ae-btn-nav ${this.activeModal?.type === 'gear' ? 'is-active' : ''}" data-nav="gear">Gear</button>
         <button type="button" class="ae-btn ae-btn-nav ${this.activeModal?.type === 'perks' ? 'is-active' : ''}" data-nav="perks">Perks</button>
         <button type="button" class="ae-btn ae-btn-nav ${this.activeModal?.type === 'tools' ? 'is-active' : ''}" data-nav="tools">Tools</button>
         <button type="button" class="ae-btn ae-btn-nav ${this.activeModal?.type === 'save' ? 'is-active' : ''}" data-nav="save">Save</button>
@@ -323,12 +450,25 @@ export class AEWorldApp {
 
     hud.querySelectorAll<HTMLButtonElement>('[data-nav]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        const nav = btn.dataset.nav as 'quests' | 'perks' | 'tools' | 'save';
+        const nav = btn.dataset.nav as 'quests' | 'gear' | 'perks' | 'tools' | 'save';
         this.openModal({ type: nav });
       });
     });
 
+    const buildStars = '★'.repeat(mods.buildStars) + '☆'.repeat(5 - mods.buildStars);
     sidebar.innerHTML = `
+      <div class="ae-progress-card">
+        <div class="ae-section-title">Aero-Traveler Loadout</div>
+        <div class="ae-progress-row">
+          <span>${escapeHtml(mods.buildTierName)}</span>
+          <span style="color:#D97706">${buildStars}</span>
+        </div>
+        <div class="ae-bar-track">
+          <div class="ae-bar-fill" style="width:${Math.min(100, Math.round((mods.gearPower / 400) * 100))}%"></div>
+        </div>
+        <button type="button" class="ae-btn ae-btn-primary" id="ae-quick-gear-btn">Open Gear Forge (Ragtag → Imperial)</button>
+      </div>
+
       <div class="ae-progress-card">
         <div class="ae-section-title">World Purification</div>
         <div class="ae-progress-row">
@@ -338,16 +478,17 @@ export class AEWorldApp {
         <div class="ae-bar-track">
           <div class="ae-bar-fill" style="width:${restoration}%"></div>
         </div>
-        <div style="font-size:0.74rem;color:#4B617D">
-          ${restoration === 100
-            ? 'All 6 sectors restored! You are an Aeronautical Engineer Hero.'
-            : 'Click any hub below or walk across the campus to launch its engineering lab.'}
-        </div>
       </div>
+
+      <div class="ae-chronicle-box" id="ae-chronicle-box"></div>
 
       <div class="ae-section-title">Engineering Hubs (CHED CMO 93)</div>
       <div class="ae-sector-list" id="ae-sector-list"></div>
     `;
+
+    sidebar.querySelector('#ae-quick-gear-btn')?.addEventListener('click', () => {
+      this.openModal({ type: 'gear' });
+    });
 
     const sectorList = sidebar.querySelector('#ae-sector-list')!;
     for (const sector of SECTORS) {
@@ -367,6 +508,24 @@ export class AEWorldApp {
       });
       sectorList.appendChild(item);
     }
+
+    this.refreshChronicleBox();
+  }
+
+  private refreshChronicleBox(): void {
+    const box = document.getElementById('ae-chronicle-box');
+    if (!box) return;
+    if (this.nearSectorId) {
+      const isRestored = this.state.restoredSectorIds.includes(this.nearSectorId);
+      const chronicle = SECTOR_CHRONICLES[this.nearSectorId];
+      box.textContent = isRestored ? chronicle.restored : chronicle.corrupted;
+      return;
+    }
+    const restoration = getWorldRestorationPercent(this.state);
+    box.textContent =
+      restoration === 100
+        ? 'GM Chronicle: All six resonance spires gleam clear above the clouds. Aethelgard is saved!'
+        : 'GM Chronicle: Walk to any glowing waypoint crystal or select a hub below to reclaim lost flight science.';
   }
 
   private refreshInteractBanner(): void {
@@ -392,6 +551,8 @@ export class AEWorldApp {
   }
 
   private openModal(modal: ActiveModal): void {
+    this.modalCleanup?.();
+    this.modalCleanup = null;
     this.activeModal = modal;
     this.removeModalElement();
     this.refreshHudAndSidebar();
@@ -433,70 +594,61 @@ export class AEWorldApp {
     backdrop.appendChild(box);
     document.body.appendChild(backdrop);
 
-    const commonHandlers = {
+    const panelHandlers = {
       getState: () => this.state,
-      onCompleteQuest: (questId: string) => this.handleCompleteQuest(questId),
+      onNavigateSector: (sectorId: SectorId, tab: 'main' | 'sub' | 'mini' = 'main') =>
+        this.openModal({ type: 'sector', sectorId, tab }),
+      onPurchasePerk: (id: string) => this.handlePurchasePerk(id),
+      onPurchaseGear: (id: string) => this.handlePurchaseGear(id),
+      onEquipGear: (id: string) => this.handleEquipGear(id),
       onExportTool: (exportId: ToolExportId) => this.handleExportTool(exportId),
       onOpenExternal: (url: string) => this.handleOpenExternal(url),
+      onExportSaveJson: () => this.handleExportSave(),
+      onImportSaveJson: (txt: string) => this.handleImportSave(txt),
+      onResetProfile: () => this.handleResetProfile(),
     };
 
     if (modal.type === 'sector') {
       const sector = getSectorById(modal.sectorId);
       titleEl.textContent = `${sector.shortLabel} — ${sector.name}`;
       subEl.textContent = sector.description;
-      renderSectorModalBody(body, modal.sectorId, commonHandlers, modal.tab);
+      renderSectorModalBody(
+        body,
+        modal.sectorId,
+        {
+          getState: () => this.state,
+          onCompleteQuest: (questId) => this.handleCompleteQuest(questId),
+          onExportTool: (exportId) => this.handleExportTool(exportId),
+          onOpenExternal: (url) => this.handleOpenExternal(url),
+        },
+        modal.tab
+      );
     } else if (modal.type === 'quests') {
       titleEl.textContent = 'Quest Journal';
       subEl.textContent = 'CHED CMO No. 93, s. 2017 Main Quests, Subquests & Field Mini-Quests';
-      renderQuestsPanel(body, {
-        ...commonHandlers,
-        onNavigateSector: (sectorId, tab = 'main') =>
-          this.openModal({ type: 'sector', sectorId, tab }),
-        onPurchasePerk: (id) => this.handlePurchasePerk(id),
-        onExportSaveJson: () => this.handleExportSave(),
-        onImportSaveJson: (txt) => this.handleImportSave(txt),
-        onResetProfile: () => this.handleResetProfile(),
-      });
+      renderQuestsPanel(body, panelHandlers);
+    } else if (modal.type === 'gear') {
+      titleEl.textContent = 'Aero-Forge Armory — Gear Customization';
+      subEl.textContent = 'Ascend from Ragtag Scrapyard Beginner to Imperial Sky Sovereign';
+      this.modalCleanup = renderGearForgePanel(body, panelHandlers);
     } else if (modal.type === 'perks') {
       titleEl.textContent = 'AeroCoins Perks Hangar';
-      subEl.textContent = 'Spend AeroCoins earned from quests to upgrade your engineering hero';
-      renderPerksPanel(body, {
-        ...commonHandlers,
-        onNavigateSector: (sectorId, tab = 'main') =>
-          this.openModal({ type: 'sector', sectorId, tab }),
-        onPurchasePerk: (id) => this.handlePurchasePerk(id),
-        onExportSaveJson: () => this.handleExportSave(),
-        onImportSaveJson: (txt) => this.handleImportSave(txt),
-        onResetProfile: () => this.handleResetProfile(),
-      });
+      subEl.textContent = 'Spend AeroCoins earned from quests to unlock tactical engineering perks';
+      renderPerksPanel(body, panelHandlers);
     } else if (modal.type === 'tools') {
       titleEl.textContent = 'Freeware Engineering Toolkit';
       subEl.textContent = 'Breadboard Simulator, OpenFOAM, Betaflight, ArduPilot, Arduino IDE & FreeCAD';
-      renderToolkitPanel(body, {
-        ...commonHandlers,
-        onNavigateSector: (sectorId, tab = 'main') =>
-          this.openModal({ type: 'sector', sectorId, tab }),
-        onPurchasePerk: (id) => this.handlePurchasePerk(id),
-        onExportSaveJson: () => this.handleExportSave(),
-        onImportSaveJson: (txt) => this.handleImportSave(txt),
-        onResetProfile: () => this.handleResetProfile(),
-      });
+      renderToolkitPanel(body, panelHandlers);
     } else if (modal.type === 'save') {
       titleEl.textContent = 'Cadet Dossier & Offline Save';
       subEl.textContent = '100% local offline persistence with portable JSON backup';
-      renderSavePanel(body, {
-        ...commonHandlers,
-        onNavigateSector: (sectorId, tab = 'main') =>
-          this.openModal({ type: 'sector', sectorId, tab }),
-        onPurchasePerk: (id) => this.handlePurchasePerk(id),
-        onExportSaveJson: () => this.handleExportSave(),
-        onImportSaveJson: (txt) => this.handleImportSave(txt),
-        onResetProfile: () => this.handleResetProfile(),
-      });
+      renderSavePanel(body, panelHandlers);
     }
   }
 
   private closeModal(): void {
+    this.modalCleanup?.();
+    this.modalCleanup = null;
     this.activeModal = null;
     this.removeModalElement();
     this.refreshHudAndSidebar();
@@ -516,6 +668,22 @@ export class AEWorldApp {
 
   private handlePurchasePerk(perkId: string): void {
     const { nextState, outcome } = purchasePerk(this.state, perkId);
+    this.state = nextState;
+    this.persist();
+    this.refreshHudAndSidebar();
+    this.showToast(outcome.message);
+  }
+
+  private handlePurchaseGear(gearId: string): void {
+    const { nextState, outcome } = purchaseGear(this.state, gearId);
+    this.state = nextState;
+    this.persist();
+    this.refreshHudAndSidebar();
+    this.showToast(outcome.message);
+  }
+
+  private handleEquipGear(gearId: string): void {
+    const { nextState, outcome } = equipGear(this.state, gearId);
     this.state = nextState;
     this.persist();
     this.refreshHudAndSidebar();

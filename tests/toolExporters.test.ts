@@ -8,6 +8,7 @@ const SAMPLE_HERO: HeroProfile = {
   track: 'avionics_uav',
   yearLevel: 3,
   suitTrim: 'navy_white',
+  archetypeId: 'aether_tactician',
   createdAt: '2026-12-12T00:00:00.000Z',
 };
 

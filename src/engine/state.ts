@@ -1,7 +1,15 @@
+import {
+  DEFAULT_EQUIPPED_GEAR,
+  STARTER_GEAR_IDS,
+  computeBuildTier,
+  getGearById,
+  selectArchetypeForStudentId,
+} from '../data/charactersAndGear';
 import { PERKS, QUESTS, SECTORS, getPerkById, getQuestById } from '../data/curriculum';
 import {
   SAVE_SCHEMA_VERSION,
   type GameState,
+  type HeroArchetypeId,
   type HeroModifiers,
   type HeroProfile,
   type QuestDefinition,
@@ -30,6 +38,7 @@ export interface HeroRegistrationInput {
   track: SpecializationTrack;
   yearLevel: 1 | 2 | 3 | 4;
   suitTrim: SuitTrim;
+  archetypeId?: HeroArchetypeId;
 }
 
 export interface ActionOutcome {
@@ -48,6 +57,8 @@ export function createInitialGameState(): GameState {
     xp: 0,
     completedQuestIds: [],
     unlockedPerkIds: [],
+    ownedGearIds: [...STARTER_GEAR_IDS],
+    equippedGear: { ...DEFAULT_EQUIPPED_GEAR },
     restoredSectorIds: [],
     exportedTools: [],
     heroPos: { x: 7.5, y: 7.5 },
@@ -75,6 +86,8 @@ export function validateHeroRegistration(
     return { valid: false, error: 'Year level must be between 1 and 4.' };
   }
 
+  const archetypeId = input.archetypeId ?? selectArchetypeForStudentId(cleanId).id;
+
   return {
     valid: true,
     profile: {
@@ -83,6 +96,7 @@ export function validateHeroRegistration(
       track: input.track,
       yearLevel: input.yearLevel,
       suitTrim: input.suitTrim,
+      archetypeId,
       createdAt: new Date().toISOString(),
     },
   };
@@ -105,18 +119,27 @@ export function getHeroRank(xp: number): { title: string; nextXp: number | null;
   return { title: current.title, nextXp: next.minXp, progress };
 }
 
-/* Progression — Rank & perk modifiers
-   Authoritative derivation of active gameplay perks from unlockedPerkIds. */
+/* Progression — Combined Rank, Perk & Gear Forge modifiers
+   Authoritative derivation of active gameplay stats from unlockedPerkIds + equippedGear. */
 export function getHeroModifiers(state: GameState): HeroModifiers {
   const perks = new Set(state.unlockedPerkIds);
+  const build = computeBuildTier(state.equippedGear);
+
+  const perkSpeed = perks.has('perk_jet_stride') ? 1.35 : 1.0;
+  const perkCoins = perks.has('perk_rapid_kit') ? 1.25 : 1.0;
+  const perkXp = perks.has('perk_chief_clearance') ? 1.15 : 1.0;
+
   return {
-    moveSpeedMultiplier: perks.has('perk_jet_stride') ? 1.35 : 1.0,
+    moveSpeedMultiplier: Math.round((perkSpeed + build.speedBonus) * 100) / 100,
     showLabHints: perks.has('perk_telemetry_hud'),
-    subMiniCoinMultiplier: perks.has('perk_rapid_kit') ? 1.25 : 1.0,
+    subMiniCoinMultiplier: Math.round((perkCoins + build.coinBonus) * 100) / 100,
     showCfdDiagnostics: perks.has('perk_cfd_module'),
     hasScoutUav: perks.has('perk_scout_uav'),
-    xpMultiplier: perks.has('perk_chief_clearance') ? 1.15 : 1.0,
-    hasChiefClearance: perks.has('perk_chief_clearance'),
+    xpMultiplier: Math.round((perkXp + build.xpBonus) * 100) / 100,
+    hasChiefClearance: perks.has('perk_chief_clearance') || build.buildStars >= 5,
+    gearPower: build.gearPower,
+    buildTierName: build.buildTierName,
+    buildStars: build.buildStars,
   };
 }
 
@@ -151,7 +174,7 @@ export function registerHero(
     nextState,
     outcome: {
       ok: true,
-      message: `Cadet ${result.profile.name} (${result.profile.studentId}) commissioned! +40 starter AeroCoins.`,
+      message: `Cadet ${result.profile.name} (${result.profile.studentId}) summoned with Ragtag starter kit! +40 AeroCoins.`,
       coinsDelta: 40,
     },
   };
@@ -305,6 +328,80 @@ export function purchasePerk(
       message: `Perk unlocked: ${perk.name}!`,
       coinsDelta: -perk.costCoins,
     },
+  };
+}
+
+/* Progression — Gear Forge (Buy & Equip Ragtag -> Academy -> Vanguard -> Imperial) */
+export function purchaseGear(
+  state: GameState,
+  gearId: string
+): { nextState: GameState; outcome: ActionOutcome } {
+  const gear = getGearById(gearId);
+  if (!gear) {
+    return { nextState: state, outcome: { ok: false, message: `Unknown gear item: ${gearId}` } };
+  }
+  if (state.ownedGearIds.includes(gearId)) {
+    return equipGear(state, gearId);
+  }
+  if (state.coins < gear.costCoins) {
+    return {
+      nextState: state,
+      outcome: {
+        ok: false,
+        message: `Need ${gear.costCoins} AeroCoins for ${gear.name} (you have ${state.coins}).`,
+      },
+    };
+  }
+
+  const nextOwned = [...state.ownedGearIds, gearId];
+  const nextEquipped = { ...state.equippedGear, [gear.slot]: gearId };
+  const prevTier = computeBuildTier(state.equippedGear).buildTierName;
+  const nextTier = computeBuildTier(nextEquipped).buildTierName;
+
+  const nextState: GameState = {
+    ...state,
+    coins: state.coins - gear.costCoins,
+    ownedGearIds: nextOwned,
+    equippedGear: nextEquipped,
+    updatedAt: new Date().toISOString(),
+  };
+
+  const tierNotice = nextTier !== prevTier ? ` Build ascended to ${nextTier}!` : '';
+  return {
+    nextState,
+    outcome: {
+      ok: true,
+      message: `Forged & equipped ${gear.name} (${gear.tierLabel} Tier)!${tierNotice}`,
+      coinsDelta: -gear.costCoins,
+    },
+  };
+}
+
+export function equipGear(
+  state: GameState,
+  gearId: string
+): { nextState: GameState; outcome: ActionOutcome } {
+  const gear = getGearById(gearId);
+  if (!gear) {
+    return { nextState: state, outcome: { ok: false, message: `Unknown gear item: ${gearId}` } };
+  }
+  if (!state.ownedGearIds.includes(gearId)) {
+    return {
+      nextState: state,
+      outcome: { ok: false, message: `Forge ${gear.name} first before equipping.` },
+    };
+  }
+
+  const nextEquipped = { ...state.equippedGear, [gear.slot]: gearId };
+  const nextState: GameState = {
+    ...state,
+    equippedGear: nextEquipped,
+    updatedAt: new Date().toISOString(),
+  };
+
+  return {
+    nextState,
+    outcome: { ok: true, message: `Equipped ${gear.name} (${gear.tierLabel}).` },
   };
 }
 

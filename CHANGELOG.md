@@ -2,6 +2,14 @@
 
 All notable changes to **AE World** are documented in this file. This project adheres to [Semantic Versioning](https://semver.org/).
 
+## [0.2.0-rc.1] - 2026-12-12
+
+### Added
+- **Skybound Hero Resonance & Random ID Character Selector**: Six anime-RPG BSAeE Hero Archetypes (*Zephyr Slipstream Walker*, *Volt Avionics Savant*, *Aegis Spar Warden*, *Nova Thruster Vanguard*, *Aether Swarm Tactician*, *Celestia Sky Architect*) with live animated portrait preview, automatic deterministic Student-ID summoning, and a **Roll Random Hero** selector on Character Creation.
+- **Aero-Forge Gear Customization (Ragtag Beginner → Imperial Build)**: 16 customizable gear pieces across 4 slots (*Flight Rig / Wings*, *Headgear / Visor*, *Flight Attire / Coat*, *Engineering Relic*) and 4 visual/stat tiers (*Tier I Ragtag* → *Tier II Academy* → *Tier III Vanguard* → *Tier IV Imperial Sky Sovereign*) with live Try-On & Full Imperial Preview showcase.
+- **Skybound 2.5D Atmosphere & Game Master Chronicles**: Drifting sky-sea cloud banks beneath the floating campus island, architectural island rim, glowing Resonance Waypoint crystal pylons at every CHED hub, dynamic flowing capes/wings/halos/starlight motes on the 2.5D Hero, and contextual GM Chronicle callouts.
+- **Backward-Compatible Offline Save Hydration**: Older `v0.1.0-rc.1` saves load seamlessly with starter Ragtag gear and ID-matched Hero Archetype.
+
 ## [0.1.0-rc.1] - 2026-12-12
 
 ### Added

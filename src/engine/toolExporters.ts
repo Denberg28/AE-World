@@ -17,7 +17,7 @@ export function generateToolTemplate(
 ): GeneratedToolFile {
   const cadetName = hero?.name ?? 'AE-Cadet';
   const studentId = hero?.studentId ?? 'UNREGISTERED';
-  const stamp = `AE World v0.1.0-rc.1 | Cadet: ${cadetName} (${studentId})`;
+  const stamp = `AE World v0.2.0-rc.1 | Cadet: ${cadetName} (${studentId})`;
 
   switch (exportId) {
     case 'openfoam_airfoil':

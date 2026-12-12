@@ -1,5 +1,5 @@
 /* Schema — Authoritative Game & Persistence Types
-   Increment SAVE_SCHEMA_VERSION only when introducing a save-format migration in storage.ts. */
+   Keep SAVE_SCHEMA_VERSION = 1 backward-compatible by hydrating new optional fields in storage.ts. */
 export const SAVE_SCHEMA_VERSION = 1;
 
 export type SpecializationTrack =
@@ -9,6 +9,18 @@ export type SpecializationTrack =
   | 'propulsion';
 
 export type SuitTrim = 'navy_white' | 'cobalt_steel' | 'sky_gold';
+
+export type HeroArchetypeId =
+  | 'zephyr_glider'
+  | 'volt_savant'
+  | 'aegis_warden'
+  | 'nova_ace'
+  | 'aether_tactician'
+  | 'celestia_architect';
+
+export type GearSlot = 'wings' | 'headgear' | 'attire' | 'relic';
+
+export type GearTier = 1 | 2 | 3 | 4;
 
 export type SectorId =
   | 'wind_tunnel'
@@ -28,12 +40,49 @@ export type ToolExportId =
   | 'betaflight_cli'
   | 'ardupilot_param';
 
+export interface HeroArchetype {
+  id: HeroArchetypeId;
+  title: string;
+  resonanceElement: string;
+  recommendedTrack: SpecializationTrack;
+  starRating: 4 | 5;
+  hairColor: string;
+  accentColor: string;
+  cloakColor: string;
+  motto: string;
+  lore: string;
+  passiveBonusLabel: string;
+}
+
+export interface GearItem {
+  id: string;
+  slot: GearSlot;
+  tier: GearTier;
+  tierLabel: 'Ragtag' | 'Academy' | 'Vanguard' | 'Imperial';
+  name: string;
+  costCoins: number;
+  powerScore: number;
+  speedBonus: number;
+  coinBonus: number;
+  xpBonus: number;
+  description: string;
+  visualTag: string;
+}
+
+export interface EquippedGear {
+  wings: string;
+  headgear: string;
+  attire: string;
+  relic: string;
+}
+
 export interface HeroProfile {
   name: string;
   studentId: string;
   track: SpecializationTrack;
   yearLevel: 1 | 2 | 3 | 4;
   suitTrim: SuitTrim;
+  archetypeId: HeroArchetypeId;
   createdAt: string;
 }
 
@@ -101,6 +150,8 @@ export interface GameState {
   xp: number;
   completedQuestIds: string[];
   unlockedPerkIds: string[];
+  ownedGearIds: string[];
+  equippedGear: EquippedGear;
   restoredSectorIds: SectorId[];
   exportedTools: ToolExportId[];
   heroPos: { x: number; y: number };
@@ -115,6 +166,9 @@ export interface HeroModifiers {
   hasScoutUav: boolean;
   xpMultiplier: number;
   hasChiefClearance: boolean;
+  gearPower: number;
+  buildTierName: string;
+  buildStars: number;
 }
 
 /* Labs — Input & Result Contracts (SI units throughout) */
