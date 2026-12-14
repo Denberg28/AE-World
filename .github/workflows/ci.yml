@@ -3,8 +3,10 @@ name: AE World CI
 on:
   push:
     branches: [main, 'feat/**', 'fix/**', 'release/**']
+    tags: ['v*']
   pull_request:
     branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -26,8 +28,8 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Gate A — TypeScript typecheck
-        run: npm run typecheck
+      - name: Gate A — Security audit & TypeScript typecheck
+        run: npm audit --audit-level=moderate && npm run typecheck
 
       - name: Gate B & C — Unit, integration & regression tests
         run: npm test
@@ -63,11 +65,66 @@ jobs:
       - name: Install root dependencies
         run: npm ci
 
-      - name: Build renderer and Windows portable executable
-        run: npm run build && npm --prefix electron install && npm --prefix electron run dist:win
+      - name: Build renderer, stage clean Electron app, and package Windows portable .exe
+        run: npm run electron:dist:win
+
+      - name: Generate SHA-256 manifest and verify Windows portable .exe
+        shell: pwsh
+        run: |
+          $exe = Get-ChildItem -Path dist-electron -Filter "AE-World-*-Windows-x64-Portable.exe" | Select-Object -First 1
+          if (-not $exe) { throw "Portable Windows .exe was not generated." }
+          $sizeMB = [math]::Round($exe.Length / 1MB, 2)
+          Write-Host "Built: $($exe.Name) ($sizeMB MB)"
+          $hash = (Get-FileHash -Path $exe.FullName -Algorithm SHA256).Hash.ToLower()
+          "$hash  $($exe.Name)" | Set-Content -Path "$($exe.FullName).sha256" -Encoding ascii
+          Write-Host "SHA-256: $hash"
 
       - name: Upload Windows Electron Executable
         uses: actions/upload-artifact@v4
         with:
           name: AE-World-Windows-Electron-x64
-          path: dist-electron/*.exe
+          path: |
+            dist-electron/AE-World-*-Windows-x64-Portable.exe
+            dist-electron/AE-World-*-Windows-x64-Portable.exe.sha256
+
+  publish-github-release:
+    name: Publish Windows Release Assets
+    runs-on: ubuntu-latest
+    needs: [verify-and-package-portable, build-windows-electron]
+    if: startsWith(github.ref, 'refs/tags/v')
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download Windows Portable HTML Bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: AE-World-Windows-Portable
+          path: release-assets
+
+      - name: Download Windows Portable Electron Executable
+        uses: actions/download-artifact@v4
+        with:
+          name: AE-World-Windows-Electron-x64
+          path: release-assets
+
+      - name: Attach Windows Portable .exe and .zip directly to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          ls -lh release-assets
+          PRERELEASE_FLAG=""
+          if [[ "$TAG" == *-* ]]; then
+            PRERELEASE_FLAG="--prerelease"
+          fi
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" release-assets/* --clobber
+          else
+            gh release create "$TAG" release-assets/* \
+              $PRERELEASE_FLAG \
+              --title "AE World $TAG (Windows Portable .exe & Offline Bundle)" \
+              --notes "Automated CI build for $TAG from commit ${GITHUB_SHA::7}. Includes standalone Windows x64 portable desktop executable (\`AE-World-*-Windows-x64-Portable.exe\`), offline single-file HTML bundle (\`AE-World-*-Windows-Portable.zip\`), and SHA-256 checksums. See CHANGELOG.md and docs/TESTING.md for details and rollback steps."
+          fi

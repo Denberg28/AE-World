@@ -1,6 +1,6 @@
 {
   "name": "ae-world",
-  "version": "0.2.1-rc.1",
+  "version": "0.2.2-rc.1",
   "description": "AE World — Offline 2.5D Isometric Aeronautical Engineering RPG aligned with CHED CMO No. 93, s. 2017 (BSAeE).",
   "private": true,
   "type": "module",
@@ -19,8 +19,9 @@
     "build:portable": "vite build --config vite.portable.config.ts",
     "preview": "vite preview --host 127.0.0.1 --port 4173",
     "package:portable": "npm run build:portable && node scripts/package-portable.mjs",
+    "electron:stage": "npm run build && node scripts/stage-electron.mjs",
     "electron:dev": "npm --prefix electron install && npx --prefix electron electron .",
-    "electron:dist:win": "npm run build && npm --prefix electron install && npm --prefix electron run dist:win"
+    "electron:dist:win": "npm run electron:stage && npm --prefix electron install && npm --prefix electron run dist:win"
   },
   "devDependencies": {
     "typescript": "^5.9.3",

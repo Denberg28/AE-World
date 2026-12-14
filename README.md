@@ -25,9 +25,9 @@ In *Aethelgard Airspace*, a planetary anomaly called **The Static Drift** corrup
 
 ## Quick Start on Windows (Offline Portable — Zero Install)
 
-1. Download and extract `AE-World-v0.2.1-rc.1-Windows-Portable.zip`.
-2. Double-click **`Launch-AE-World.bat`** (launches in a clean app window via Microsoft Edge) or open **`AE-World.html`** directly in Edge/Chrome.
-3. No internet connection or administrator privileges are required.
+- **Native Windows Portable `.exe`**: Download `AE-World-0.2.2-rc.1-Windows-x64-Portable.exe` from the GitHub Release assets and double-click to launch offline.
+- **Lightweight Offline HTML Bundle (~49 KiB)**: Download and extract `AE-World-v0.2.2-rc.1-Windows-Portable.zip`, then double-click **`Launch-AE-World.bat`** (or **`AE-World.html`** in Edge/Chrome).
+- No internet connection or administrator privileges are required.
 
 ---
 

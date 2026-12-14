@@ -2,6 +2,7 @@ node_modules/
 dist/
 dist-portable/
 dist-electron/
+dist-electron-app/
 dist-release/
 coverage/
 *.log

@@ -2,6 +2,13 @@
 
 All notable changes to **AE World** are documented in this file. This project adheres to [Semantic Versioning](https://semver.org/).
 
+## [0.2.2-rc.1] - 2026-12-14
+
+### Improved
+- **Clean Windows Portable `.exe` Packaging**: Added `scripts/stage-electron.mjs` so `electron-builder` packages only `dist/`, `electron/main.cjs`, `electron/preload.cjs`, and a zero-dependency runtime `package.json` — eliminating nested `node_modules` / `dist-electron` bloat from the Windows `.exe`.
+- **Custom White & Dark Blue Windows App Icon**: Added `electron/icon.ico` (256×256 aerospace `AE` badge) to the Windows portable desktop executable.
+- **Direct GitHub Release Asset Publishing**: Upgraded `.github/workflows/ci.yml` to generate SHA-256 checksums for `AE-World-*-Windows-x64-Portable.exe` on `windows-latest` and attach both the `.exe` and offline HTML `.zip` directly to GitHub Release assets on `v*` tag pushes.
+
 ## [0.2.1-rc.1] - 2026-12-12
 
 ### Improved
